@@ -907,8 +907,7 @@ TOOL = {
             "infants": {"type": "INTEGER", "description": "Infant count, default 0."},
             "flexibility_days": {
                 "type": "INTEGER",
-                "enum": [0, 1, 3],
-                "description": "Estimated date grid radius in days.",
+                "description": "Estimated date grid radius in days: 0, 1 or 3. Default 0.",
             },
             "dry_run": {
                 "type": "BOOLEAN",
