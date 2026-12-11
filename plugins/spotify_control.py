@@ -22,7 +22,20 @@ PLUGIN_SETTINGS = {"namespace":"spotify_control","title":"Spotify Connect","fiel
 
 
 def _token(cfg):
-    cid, secret, refresh = (str(cfg.get(k) or "").strip() for k in ("client_id","client_secret","refresh_token"))
+    merged = dict(cfg or {})
+    if not all(str(merged.get(k) or "").strip() for k in ("client_id", "client_secret", "refresh_token")):
+        try:
+            import os
+            from core import integrations
+            sec = integrations._vault.load_secret("spotify") or {}
+            merged.setdefault("client_id", os.environ.get("SPOTIFY_CLIENT_ID", ""))
+            if not merged.get("client_secret"):
+                merged["client_secret"] = sec.get("client_secret") or os.environ.get("SPOTIFY_CLIENT_SECRET", "")
+            if not merged.get("refresh_token"):
+                merged["refresh_token"] = sec.get("refresh_token") or os.environ.get("SPOTIFY_REFRESH_TOKEN", "")
+        except Exception:
+            pass
+    cid, secret, refresh = (str(merged.get(k) or "").strip() for k in ("client_id","client_secret","refresh_token"))
     if not all((cid,secret,refresh)):
         raise RuntimeError("Configure Spotify Client ID, Client Secret and OAuth Refresh Token in Plugin Settings.")
     basic=base64.b64encode(f"{cid}:{secret}".encode()).decode()

@@ -759,6 +759,7 @@ class SettingsWorkspace(QWidget):
     _integ_updated = pyqtSignal(dict)
     _integ_toast = pyqtSignal(str, bool)
     _drive_folders_loaded = pyqtSignal(list, str)
+    _action_verified = pyqtSignal(str, bool, str)
     _update_check_done = pyqtSignal(str)
 
     _CATEGORIES = [
@@ -776,9 +777,12 @@ class SettingsWorkspace(QWidget):
         super().__init__(parent)
         self._cb = callbacks
         self._integ_widgets: dict[str, dict[str, Any]] = {}
+        self._live_rows: dict[str, dict[str, QLabel]] = {}
         self._filter_mode = "all"
+        self._search_text = ""
         self._integ_count_pill: QLabel | None = None
         self._active_config_id: str | None = None
+        self._drawer_output: QTextEdit | None = None
         self.setStyleSheet(f"background: {M['bg_app']}; {_input_style()}")
 
         root = QHBoxLayout(self)
@@ -920,6 +924,7 @@ class SettingsWorkspace(QWidget):
         self._integ_updated.connect(self._apply_integration_status)
         self._integ_toast.connect(self._show_integ_status)
         self._drive_folders_loaded.connect(self._on_drive_folders_loaded)
+        self._action_verified.connect(self._on_action_verified)
 
         self._build_pages()
         self._select("appearance", 0)
@@ -1340,7 +1345,7 @@ class SettingsWorkspace(QWidget):
         lay.addStretch()
         return page
 
-    # ── 4. Integrations & Plugins (Honest Backend State + Real Verification) ─
+    # ── 4. Integrations & Plugins (Unified Framework + Live Status List) ────
     def _page_integrations(self) -> QWidget:
         page = QWidget()
         page.setStyleSheet(f"background: {M['bg_app']};")
@@ -1359,11 +1364,11 @@ class SettingsWorkspace(QWidget):
         )
         hdr_col = QVBoxLayout()
         hdr_col.setSpacing(2)
-        hdr = QLabel("Integrations")
+        hdr = QLabel("Integrations & Plugins")
         hdr.setFont(QFont(UI_FONT, 20, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {M['text_primary']}; background: transparent;")
         sub = QLabel(
-            f"Real OAuth 2.0 & Cloud API connections · Encrypted via {integrations.vault_backend()}"
+            f"Unified Plugin Framework · OAuth 2.0, Cloud APIs & Connectors · Encrypted via {integrations.vault_backend()}"
         )
         sub.setFont(QFont(UI_FONT, 10))
         sub.setStyleSheet(f"color: {M['text_secondary']}; background: transparent;")
@@ -1372,6 +1377,13 @@ class SettingsWorkspace(QWidget):
         hdr_row.addWidget(hdr_icon)
         hdr_row.addLayout(hdr_col)
         hdr_row.addStretch()
+
+        live_btn = QPushButton("Live Status List")
+        live_btn.setCheckable(True)
+        live_btn.setChecked(True)
+        live_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        live_btn.setStyleSheet(_btn_secondary())
+        hdr_row.addWidget(live_btn)
 
         verify_all_btn = QPushButton("  Verify All")
         verify_all_btn.setIcon(svg_icon("refresh-cw", M["text_primary"], 13))
@@ -1387,6 +1399,10 @@ class SettingsWorkspace(QWidget):
         self._integ_status_lbl.setFont(QFont(UI_FONT, 10))
         self._integ_status_lbl.setWordWrap(True)
         self._integ_status_lbl.setStyleSheet(f"color: {M['text_secondary']}; background: transparent;")
+        lay.addWidget(self._integ_status_lbl)
+
+        seg_wrap = QHBoxLayout()
+        seg_wrap.setSpacing(12)
 
         seg = QFrame()
         seg.setStyleSheet(
@@ -1396,25 +1412,32 @@ class SettingsWorkspace(QWidget):
         seg_lay.setContentsMargins(4, 4, 4, 4)
         seg_lay.setSpacing(4)
         self._filter_btns: dict[str, QPushButton] = {}
-        for fk, fl in (("all", "All apps"), ("connected", "Connected"), ("disconnected", "Not connected")):
+        for fk, fl in (
+            ("all", "All apps"),
+            ("connected", "Connected"),
+            ("disconnected", "Not connected"),
+            ("error", "Errors"),
+        ):
             fb = QPushButton(fl)
             fb.setCursor(Qt.CursorShape.PointingHandCursor)
             fb.clicked.connect(lambda _=False, m=fk: self._apply_integ_filter(m))
             self._filter_btns[fk] = fb
             seg_lay.addWidget(fb)
-        seg_wrap = QHBoxLayout()
         seg_wrap.addWidget(seg)
+
+        integ_search = QLineEdit()
+        integ_search.setPlaceholderText("Filter plugins…")
+        integ_search.setFixedWidth(220)
+        integ_search.setStyleSheet(_input_style())
+        integ_search.textChanged.connect(lambda txt: self._on_integ_search(txt))
+        seg_wrap.addWidget(integ_search)
         seg_wrap.addStretch()
         lay.addLayout(seg_wrap)
 
-        ids_order = ["google_drive", "gmail", "calendar", "whatsapp"]
-        self._integ_widgets.clear()
-        for i in range(0, len(ids_order), 2):
-            row = QHBoxLayout()
-            row.setSpacing(14)
-            for iid in ids_order[i:i + 2]:
-                row.addWidget(self._build_integration_card(iid))
-            lay.addLayout(row)
+        ids_order = integrations.PLUGIN_FRAMEWORK.ids()
+        self._live_status_frame = self._build_live_status_panel(ids_order)
+        live_btn.toggled.connect(self._live_status_frame.setVisible)
+        lay.addWidget(self._live_status_frame)
 
         self._cfg_drawer = QFrame()
         self._cfg_drawer.setStyleSheet(
@@ -1425,6 +1448,16 @@ class SettingsWorkspace(QWidget):
         self._cfg_drawer_lay.setContentsMargins(20, 16, 20, 18)
         self._cfg_drawer_lay.setSpacing(10)
         lay.addWidget(self._cfg_drawer)
+
+        self._integ_widgets.clear()
+        for i in range(0, len(ids_order), 2):
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            for iid in ids_order[i:i + 2]:
+                row.addWidget(self._build_integration_card(iid), stretch=1)
+            if i + 1 >= len(ids_order):
+                row.addStretch(1)
+            lay.addLayout(row)
 
         mgr_row = QHBoxLayout()
         mgr_row.setSpacing(10)
@@ -1440,7 +1473,6 @@ class SettingsWorkspace(QWidget):
         mgr_row.addWidget(ps_btn)
         mgr_row.addStretch()
         lay.addLayout(mgr_row)
-        lay.addWidget(self._integ_status_lbl)
         lay.addStretch()
 
         for iid in ids_order:
@@ -1448,15 +1480,97 @@ class SettingsWorkspace(QWidget):
         self._apply_integ_filter("all")
         return page
 
+    def _build_live_status_panel(self, ids_order: list[str]) -> QFrame:
+        box = QFrame()
+        box.setStyleSheet(
+            f"background: {M['bg_card']}; border: 1px solid {M['border_strong']}; border-radius: 10px;"
+        )
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(16, 12, 16, 12)
+        bl.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        title = QLabel("Live Status List")
+        title.setFont(QFont(UI_FONT, 10, QFont.Weight.DemiBold))
+        title.setStyleSheet(f"color: {M['text_primary']}; background: transparent; border: none;")
+        self._live_summary_lbl = QLabel("")
+        self._live_summary_lbl.setFont(QFont(UI_FONT, 8))
+        self._live_summary_lbl.setStyleSheet(f"color: {M['text_secondary']}; background: transparent; border: none;")
+        hdr.addWidget(title)
+        hdr.addStretch()
+        hdr.addWidget(self._live_summary_lbl)
+        bl.addLayout(hdr)
+
+        col_hdr = QHBoxLayout()
+        col_hdr.setSpacing(8)
+        cols = (("Plugin", 125), ("Category", 92), ("Status", 132), ("Account", 145), ("Rate Limit", 96), ("Last Check", 104))
+        for text, width in cols:
+            hl = QLabel(text.upper())
+            hl.setFixedWidth(width)
+            hl.setFont(QFont(UI_FONT, 7, QFont.Weight.Bold))
+            hl.setStyleSheet(f"color: {M['text_muted']}; background: transparent; border: none;")
+            col_hdr.addWidget(hl)
+        col_hdr.addStretch()
+        bl.addLayout(col_hdr)
+        bl.addWidget(_divider())
+
+        self._live_rows.clear()
+        for iid in ids_order:
+            meta = integrations.INTEGRATIONS_META[iid]
+            r = QHBoxLayout()
+            r.setSpacing(8)
+
+            name_l = QLabel(meta["name"])
+            name_l.setFixedWidth(125)
+            name_l.setFont(QFont(UI_FONT, 8, QFont.Weight.DemiBold))
+            name_l.setStyleSheet(f"color: {M['text_primary']}; background: transparent; border: none;")
+
+            cat_l = QLabel(meta.get("category", "Integration"))
+            cat_l.setFixedWidth(92)
+            cat_l.setFont(QFont(UI_FONT, 8))
+            cat_l.setStyleSheet(f"color: {M['text_muted']}; background: transparent; border: none;")
+
+            state_l = QLabel("CHECKING")
+            state_l.setFixedWidth(132)
+            state_l.setFont(QFont(UI_FONT, 7, QFont.Weight.Bold))
+
+            acct_l = QLabel("—")
+            acct_l.setFixedWidth(145)
+            acct_l.setFont(QFont(UI_FONT, 8))
+            acct_l.setStyleSheet(f"color: {M['text_secondary']}; background: transparent; border: none;")
+
+            rl_l = QLabel("—")
+            rl_l.setFixedWidth(96)
+            rl_l.setFont(QFont(UI_FONT, 8))
+            rl_l.setStyleSheet(f"color: {M['text_muted']}; background: transparent; border: none;")
+
+            chk_l = QLabel("Never")
+            chk_l.setFixedWidth(104)
+            chk_l.setFont(QFont(UI_FONT, 8))
+            chk_l.setStyleSheet(f"color: {M['text_muted']}; background: transparent; border: none;")
+
+            cfg_q = QPushButton("Setup")
+            cfg_q.setCursor(Qt.CursorShape.PointingHandCursor)
+            cfg_q.setStyleSheet(_btn_compact_secondary())
+            cfg_q.clicked.connect(lambda _=False, idx=iid: self._open_config_drawer(idx))
+
+            for w_item in (name_l, cat_l, state_l, acct_l, rl_l, chk_l):
+                r.addWidget(w_item)
+            r.addStretch()
+            r.addWidget(cfg_q)
+            bl.addLayout(r)
+
+            self._live_rows[iid] = {
+                "state": state_l,
+                "account": acct_l,
+                "rate_limit": rl_l,
+                "checked": chk_l,
+            }
+        return box
+
     def _build_integration_card(self, iid: str) -> QFrame:
         st = integrations.get_status(iid)
-        plugin_key_map = {
-            "google_drive": "google_drive",
-            "gmail": "gmail_send_email",
-            "calendar": "calendar_create_event",
-            "whatsapp": "whatsapp_send_message",
-        }
-        plugin_id = plugin_key_map[iid]
+        plugin_obj = integrations.PLUGIN_FRAMEWORK.get(iid)
 
         card = QFrame()
         card.setStyleSheet(
@@ -1481,7 +1595,7 @@ class SettingsWorkspace(QWidget):
         nl = QLabel(st["name"])
         nl.setFont(QFont(UI_FONT, 11, QFont.Weight.DemiBold))
         nl.setStyleSheet(f"color: {M['text_primary']}; background: transparent; border: none;")
-        dm = QLabel(st["domain"])
+        dm = QLabel(f"{st['domain']}  ·  {st.get('category', 'Integration')}")
         dm.setFont(QFont(UI_FONT, 8))
         dm.setStyleSheet(f"color: {M['text_muted']}; background: transparent; border: none;")
         meta.addWidget(nl)
@@ -1490,10 +1604,10 @@ class SettingsWorkspace(QWidget):
         tg_col = QVBoxLayout()
         tg_col.setSpacing(2)
         tg_col.setAlignment(Qt.AlignmentFlag.AlignRight)
-        tg = ModernToggle(config_manager.get_plugin_enabled(plugin_id))
-        tg.setToolTip("Enable or disable this tool for JARVIS voice commands (does not change OAuth connection)")
-        tg.toggled.connect(lambda v, p_id=plugin_id, p_n=st["name"]: (
-            config_manager.save_plugin_enabled(p_id, v),
+        tg = ModernToggle(plugin_obj.is_enabled())
+        tg.setToolTip("Enable or disable this tool for JARVIS voice commands (does not change auth connection)")
+        tg.toggled.connect(lambda v, idx=iid, p_n=st["name"]: (
+            integrations.enable_integration(idx, v),
             self._show_integ_status(f"{p_n} voice tool {'enabled' if v else 'disabled'} (authentication unchanged).", True),
         ))
         tg_lbl = QLabel("Tool")
@@ -1565,6 +1679,7 @@ class SettingsWorkspace(QWidget):
 
         self._integ_widgets[iid] = {
             "card": card,
+            "name_lower": f"{st['name']} {st['domain']} {st.get('category', '')}".lower(),
             "badge": badge,
             "acct": acct_lbl,
             "info": info_lbl,
@@ -1576,6 +1691,10 @@ class SettingsWorkspace(QWidget):
         }
         return card
 
+    def _on_integ_search(self, text: str) -> None:
+        self._search_text = (text or "").strip().lower()
+        self._apply_integ_filter(self._filter_mode)
+
     def _apply_integ_filter(self, mode: str) -> None:
         self._filter_mode = mode
         for k, b in self._filter_btns.items():
@@ -1585,11 +1704,20 @@ class SettingsWorkspace(QWidget):
                 f"color: {M['text_primary'] if act else M['text_secondary']}; "
                 f"border: none; border-radius: 6px; padding: 5px 12px; font-weight: {'600' if act else '500'}; }}"
             )
+        err_states = (
+            integrations.STATE_CONNECTION_ERROR,
+            integrations.STATE_AUTH_EXPIRED,
+            integrations.STATE_PERMISSION_REQUIRED,
+        )
         for w in self._integ_widgets.values():
             is_conn = bool(w["connected"])
-            w["card"].setVisible(
-                True if mode == "all" else (is_conn if mode == "connected" else not is_conn)
+            is_err = w.get("state") in err_states
+            mode_ok = (
+                True if mode == "all"
+                else (is_conn if mode == "connected" else (is_err if mode == "error" else not is_conn))
             )
+            search_ok = (not self._search_text) or (self._search_text in w.get("name_lower", ""))
+            w["card"].setVisible(bool(mode_ok and search_ok))
 
     def _apply_integration_status(self, st: dict[str, Any]) -> None:
         iid = st["id"]
@@ -1619,6 +1747,18 @@ class SettingsWorkspace(QWidget):
             sync_part = f" · Last sync: {st['last_sync'][:16].replace('T', ' ')}" if st.get("last_sync") else ""
             w["info"].setText(f"{st.get('detail') or ''}  · Last check: {checked_short}{sync_part}".strip(" ·"))
             w["info"].setStyleSheet(f"color: {M['text_muted']}; background: transparent; border: none;")
+
+        # Sync live status list row
+        lrow = self._live_rows.get(iid)
+        if lrow:
+            lrow["state"].setText(lbl_txt)
+            lrow["state"].setStyleSheet(pill_css)
+            lrow["account"].setText((st.get("account") or "—")[:28])
+            rl = st.get("rate_limit") or {}
+            rpm = rl.get("requests_per_minute", 60)
+            used = rl.get("total_requests", 0)
+            lrow["rate_limit"].setText(f"{used} req ({rpm}/m)")
+            lrow["checked"].setText(checked_short[:16] if checked else "Never")
 
         pbtn: QPushButton = w["primary_btn"]
         rbtn: QPushButton = w["reconn_btn"]
@@ -1653,8 +1793,12 @@ class SettingsWorkspace(QWidget):
             rbtn.hide()
 
         conn_count = sum(1 for item in self._integ_widgets.values() if item["connected"])
+        not_cfg = sum(1 for item in self._integ_widgets.values() if item["state"] == integrations.STATE_NOT_CONFIGURED)
+        total = len(self._integ_widgets)
         if self._integ_count_pill is not None:
             self._integ_count_pill.setText(str(conn_count))
+        if hasattr(self, "_live_summary_lbl"):
+            self._live_summary_lbl.setText(f"{conn_count}/{total} connected · {not_cfg} not configured")
         self._apply_integ_filter(self._filter_mode)
 
     def _show_integ_status(self, text: str, ok: bool) -> None:
@@ -1666,12 +1810,15 @@ class SettingsWorkspace(QWidget):
     def _on_primary_clicked(self, iid: str) -> None:
         w = self._integ_widgets.get(iid) or {}
         state = w.get("state")
+        kind = integrations.INTEGRATIONS_META[iid]["kind"]
         if w.get("connected"):
             self._start_disconnect(iid)
-        elif state == integrations.STATE_NOT_CONFIGURED or integrations.INTEGRATIONS_META[iid]["kind"] != "google_oauth":
+        elif state == integrations.STATE_NOT_CONFIGURED:
             self._open_config_drawer(iid)
-        else:
+        elif kind in ("google_oauth", "microsoft_oauth", "spotify_oauth", "browser_runtime"):
             self._start_connect(iid)
+        else:
+            self._start_test(iid)
 
     def _on_secondary_auth_clicked(self, iid: str) -> None:
         w = self._integ_widgets.get(iid) or {}
@@ -1681,19 +1828,18 @@ class SettingsWorkspace(QWidget):
             self._start_connect(iid)
 
     def _start_connect(self, iid: str) -> None:
-        if integrations.INTEGRATIONS_META[iid]["kind"] != "google_oauth":
-            self._open_config_drawer(iid)
-            return
         st = integrations.get_status(iid)
-        st["state"] = integrations.STATE_CONNECTING
-        st["connected"] = False
-        st["detail"] = "Opening browser for Google OAuth 2.0 consent (PKCE + state validation)…"
-        st["error"] = ""
-        self._apply_integration_status(st)
-        self._show_integ_status(f"Opening browser to authenticate {st['name']}…", True)
+        kind = integrations.INTEGRATIONS_META[iid]["kind"]
+        if kind in ("google_oauth", "microsoft_oauth", "spotify_oauth"):
+            st["state"] = integrations.STATE_CONNECTING
+            st["connected"] = False
+            st["detail"] = f"Opening browser for {st['name']} OAuth consent…"
+            st["error"] = ""
+            self._apply_integration_status(st)
+            self._show_integ_status(f"Opening browser to authenticate {st['name']}…", True)
 
         def _worker():
-            res = integrations.connect_google(iid)
+            res = integrations.connect_integration(iid)
             self._integ_updated.emit(res)
             ok = bool(res.get("connected"))
             self._integ_toast.emit(
@@ -1728,31 +1874,56 @@ class SettingsWorkspace(QWidget):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _start_verify_action(self, iid: str, **kwargs: Any) -> None:
+        name = integrations.INTEGRATIONS_META[iid]["name"]
+        self._show_integ_status(f"Running real verification action for {name}…", True)
+        if self._drawer_output is not None:
+            self._drawer_output.setPlainText(f"Running verification action for {name}…")
+
+        def _worker():
+            try:
+                res = integrations.verify_action(iid, **kwargs)
+                ok = bool(res.get("ok"))
+                summary = str(res.get("summary") or "Completed.")
+                st = res.get("status")
+                if isinstance(st, dict):
+                    self._integ_updated.emit(st)
+                self._action_verified.emit(iid, ok, summary)
+            except Exception as exc:
+                self._action_verified.emit(iid, False, f"Verification action failed: {exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_action_verified(self, iid: str, ok: bool, summary: str) -> None:
+        name = integrations.INTEGRATIONS_META[iid]["name"]
+        self._show_integ_status(f"{name}: {summary.splitlines()[0]}", ok)
+        if self._drawer_output is not None and self._active_config_id == iid:
+            self._drawer_output.setPlainText(summary)
+
     def _verify_all_clicked(self) -> None:
         self._show_integ_status("Verifying all configured integrations against live APIs…", True)
 
         def _worker():
-            for iid in ("google_drive", "gmail", "calendar", "whatsapp"):
+            for iid in integrations.PLUGIN_FRAMEWORK.ids():
                 res = integrations.test_connection(iid)
                 self._integ_updated.emit(res)
             self._integ_toast.emit("Verification pass completed across all integrations.", True)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _clear_cfg_drawer(self) -> None:
-        while self._cfg_drawer_lay.count():
-            item = self._cfg_drawer_lay.takeAt(0)
+    def _clear_layout_items(self, lay) -> None:
+        while lay.count():
+            item = lay.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.hide()
                 w.deleteLater()
             elif item.layout() is not None:
-                sub = item.layout()
-                while sub.count():
-                    si = sub.takeAt(0)
-                    if si.widget() is not None:
-                        si.widget().hide()
-                        si.widget().deleteLater()
+                self._clear_layout_items(item.layout())
+
+    def _clear_cfg_drawer(self) -> None:
+        self._drawer_output = None
+        self._clear_layout_items(self._cfg_drawer_lay)
 
     def _open_config_drawer(self, iid: str) -> None:
         if self._cfg_drawer.isVisible() and self._active_config_id == iid:
@@ -1765,7 +1936,7 @@ class SettingsWorkspace(QWidget):
         meta = integrations.INTEGRATIONS_META[iid]
 
         hdr_row = QHBoxLayout()
-        ttl = QLabel(f"{meta['name']} Configuration")
+        ttl = QLabel(f"{meta['name']} Setup & Configuration")
         ttl.setFont(QFont(UI_FONT, 12, QFont.Weight.DemiBold))
         ttl.setStyleSheet(f"color: {M['text_primary']}; background: transparent; border: none;")
         close_b = QPushButton("Close")
@@ -1784,22 +1955,42 @@ class SettingsWorkspace(QWidget):
 
         if meta["kind"] == "google_oauth":
             self._populate_google_drawer(iid, meta)
-        else:
+        elif iid == "whatsapp":
             self._populate_whatsapp_drawer()
+        else:
+            self._populate_generic_drawer(iid, meta)
+
+        out_box = QTextEdit()
+        out_box.setReadOnly(True)
+        out_box.setFixedHeight(74)
+        out_box.setPlaceholderText("Real connection diagnostics and verification action results appear here…")
+        out_box.setStyleSheet(
+            f"background: {M['bg_input']}; color: {M['text_primary']}; "
+            f"border: 1px solid {M['border_strong']}; border-radius: 7px; padding: 6px 8px; font-size: 11px;"
+        )
+        self._drawer_output = out_box
+        self._cfg_drawer_lay.addWidget(out_box)
 
         self._cfg_drawer.show()
+        try:
+            self._scroll.ensureWidgetVisible(self._cfg_drawer, 20, 20)
+        except Exception:
+            pass
 
     def _populate_google_drawer(self, iid: str, meta: dict[str, Any]) -> None:
         from core import drive_sync
 
+        client_cfg = integrations.get_google_oauth_client_config()
         client_path = integrations.find_google_oauth_client()
         client_row = QHBoxLayout()
-        c_lbl = QLabel(
-            f"OAuth Client JSON: {client_path.name}" if client_path else "OAuth Client JSON: Not Configured (missing)"
+        lbl_txt = (
+            f"OAuth Client JSON: {client_path.name}" if client_path
+            else ("OAuth Client: Configured via Client ID / .env" if client_cfg else "OAuth Client: Not Configured (import JSON or enter Client ID & Secret below)")
         )
+        c_lbl = QLabel(lbl_txt)
         c_lbl.setFont(QFont(UI_FONT, 9))
         c_lbl.setStyleSheet(
-            f"color: {M['ok'] if client_path else M['warn']}; background: transparent; border: none;"
+            f"color: {M['ok'] if client_cfg else M['warn']}; background: transparent; border: none;"
         )
         imp_btn = QPushButton("Import OAuth Client JSON…")
         imp_btn.setStyleSheet(_btn_secondary())
@@ -1824,6 +2015,34 @@ class SettingsWorkspace(QWidget):
         client_row.addWidget(imp_btn)
         self._cfg_drawer_lay.addLayout(client_row)
 
+        # Inline Google OAuth Client ID + Secret setup option (no JSON file required)
+        oauth_inline = QHBoxLayout()
+        oauth_inline.setSpacing(8)
+        cid_in = QLineEdit()
+        cid_in.setPlaceholderText("Or paste Google OAuth Client ID (xxxx.apps.googleusercontent.com)")
+        csec_in = QLineEdit()
+        csec_in.setPlaceholderText("Google OAuth Client Secret (GOCSPX-…)")
+        csec_in.setEchoMode(QLineEdit.EchoMode.Password)
+        save_cid_btn = QPushButton("Save OAuth Client")
+        save_cid_btn.setStyleSheet(_btn_secondary())
+
+        def _save_oauth_pair():
+            ok, msg = integrations.configure_google_oauth_client(cid_in.text(), csec_in.text())
+            self._show_integ_status(msg, ok)
+            if ok:
+                cid_in.clear()
+                csec_in.clear()
+                c_lbl.setText("OAuth Client JSON: credentials_google.json")
+                c_lbl.setStyleSheet(f"color: {M['ok']}; background: transparent; border: none;")
+                for g_id in ("google_drive", "gmail", "calendar"):
+                    self._apply_integration_status(integrations.get_status(g_id))
+
+        save_cid_btn.clicked.connect(_save_oauth_pair)
+        oauth_inline.addWidget(cid_in, stretch=2)
+        oauth_inline.addWidget(csec_in, stretch=1)
+        oauth_inline.addWidget(save_cid_btn)
+        self._cfg_drawer_lay.addLayout(oauth_inline)
+
         scopes_lbl = QLabel("Requested OAuth Scopes: " + ", ".join(meta["scopes"]))
         scopes_lbl.setWordWrap(True)
         scopes_lbl.setFont(QFont(UI_FONT, 8))
@@ -1833,7 +2052,7 @@ class SettingsWorkspace(QWidget):
         if iid == "google_drive":
             cfg = config_manager.get_plugin_config("google_drive")
             self._drive_folders_box = QTextEdit()
-            self._drive_folders_box.setFixedHeight(68)
+            self._drive_folders_box.setFixedHeight(64)
             self._drive_folders_box.setPlaceholderText("Paste Google Drive folder links or IDs (one per line)")
             raw_f = cfg.get("folder_ids") or []
             self._drive_folders_box.setPlainText("\n".join(raw_f) if isinstance(raw_f, list) else str(raw_f))
@@ -1845,16 +2064,18 @@ class SettingsWorkspace(QWidget):
             opt_row = QHBoxLayout()
             opt_row.setSpacing(12)
             hour_in = QLineEdit(str(cfg.get("sync_hour") or "08:00"))
-            hour_in.setFixedWidth(90)
+            hour_in.setFixedWidth(80)
             mb_in = QLineEdit(str(cfg.get("max_file_mb") or 20))
-            mb_in.setFixedWidth(72)
+            mb_in.setFixedWidth(68)
             sum_tg = ModernToggle(bool(cfg.get("summarise", True)))
+            file_q_in = QLineEdit()
+            file_q_in.setPlaceholderText("Optional file name or ID to read…")
             for t_txt, w_ctl in (("Daily Sync:", hour_in), ("Max MB:", mb_in), ("Summarise:", sum_tg)):
                 tl = QLabel(t_txt)
                 tl.setStyleSheet(f"color: {M['text_secondary']}; background: transparent; border: none;")
                 opt_row.addWidget(tl)
                 opt_row.addWidget(w_ctl)
-            opt_row.addStretch()
+            opt_row.addWidget(file_q_in, stretch=1)
             self._cfg_drawer_lay.addLayout(opt_row)
 
             def _save_drive():
@@ -1904,12 +2125,26 @@ class SettingsWorkspace(QWidget):
 
                 threading.Thread(target=_bg, daemon=True).start()
 
+            auth_row = QHBoxLayout()
+            for lbl, style, fn in (
+                ("Connect / Re-authorize", _btn_primary(), lambda: self._start_connect("google_drive")),
+                ("Test Connection", _btn_secondary(), lambda: self._start_test("google_drive")),
+                ("Disconnect", _btn_danger(), lambda: self._start_disconnect("google_drive")),
+            ):
+                b = QPushButton(lbl)
+                b.setStyleSheet(style)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.clicked.connect(fn)
+                auth_row.addWidget(b)
+            auth_row.addStretch()
+            self._cfg_drawer_lay.addLayout(auth_row)
+
             btn_row = QHBoxLayout()
             for lbl, style, fn in (
                 ("Save Config", _btn_secondary(), _save_drive),
-                ("Load Drive Folders", _btn_secondary(), _browse_drive_folders),
-                ("Sync Now", _btn_primary(), _sync_drive),
-                ("Test Connection", _btn_secondary(), lambda: self._start_test("google_drive")),
+                ("Load Folders", _btn_secondary(), _browse_drive_folders),
+                ("Sync Now", _btn_secondary(), _sync_drive),
+                ("Verify: Read Drive File", _btn_secondary(), lambda: self._start_verify_action("google_drive", query=file_q_in.text().strip())),
             ):
                 b = QPushButton(lbl)
                 b.setStyleSheet(style)
@@ -1918,28 +2153,58 @@ class SettingsWorkspace(QWidget):
                 btn_row.addWidget(b)
             btn_row.addStretch()
             self._cfg_drawer_lay.addLayout(btn_row)
+            return
+
+        extra_inputs: dict[str, QLineEdit] = {}
+        if iid == "calendar":
+            ev_row = QHBoxLayout()
+            ev_row.setSpacing(8)
+            ev_title = QLineEdit("JARVIS Verification Event")
+            ev_title.setPlaceholderText("Event title for Verify Action")
+            ev_start = QLineEdit()
+            ev_start.setPlaceholderText("Optional ISO start (blank = +1h UTC)")
+            ev_row.addWidget(ev_title, stretch=1)
+            ev_row.addWidget(ev_start, stretch=1)
+            self._cfg_drawer_lay.addLayout(ev_row)
+            extra_inputs["title"] = ev_title
+            extra_inputs["start_iso"] = ev_start
+
+        btn_row = QHBoxLayout()
+        conn_b = QPushButton("Connect / Re-authorize")
+        conn_b.setStyleSheet(_btn_primary())
+        conn_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        conn_b.clicked.connect(lambda _=False, idx=iid: self._start_connect(idx))
+
+        test_b = QPushButton("Test Connection")
+        test_b.setStyleSheet(_btn_secondary())
+        test_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        test_b.clicked.connect(lambda _=False, idx=iid: self._start_test(idx))
+
+        ver_b = QPushButton(meta.get("sample_action_label", "Verify Real Action"))
+        ver_b.setStyleSheet(_btn_secondary())
+        ver_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        if iid == "calendar":
+            ver_b.clicked.connect(
+                lambda: self._start_verify_action(
+                    "calendar",
+                    title=extra_inputs["title"].text().strip(),
+                    start_iso=extra_inputs["start_iso"].text().strip(),
+                )
+            )
         else:
-            btn_row = QHBoxLayout()
-            conn_b = QPushButton("Connect / Re-authorize")
-            conn_b.setStyleSheet(_btn_primary())
-            conn_b.setCursor(Qt.CursorShape.PointingHandCursor)
-            conn_b.clicked.connect(lambda _=False, idx=iid: self._start_connect(idx))
+            ver_b.clicked.connect(lambda _=False, idx=iid: self._start_verify_action(idx))
 
-            test_b = QPushButton("Test Connection")
-            test_b.setStyleSheet(_btn_secondary())
-            test_b.setCursor(Qt.CursorShape.PointingHandCursor)
-            test_b.clicked.connect(lambda _=False, idx=iid: self._start_test(idx))
+        disc_b = QPushButton("Disconnect")
+        disc_b.setStyleSheet(_btn_danger())
+        disc_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        disc_b.clicked.connect(lambda _=False, idx=iid: self._start_disconnect(idx))
 
-            disc_b = QPushButton("Disconnect")
-            disc_b.setStyleSheet(_btn_danger())
-            disc_b.setCursor(Qt.CursorShape.PointingHandCursor)
-            disc_b.clicked.connect(lambda _=False, idx=iid: self._start_disconnect(idx))
-
-            btn_row.addWidget(conn_b)
-            btn_row.addWidget(test_b)
-            btn_row.addWidget(disc_b)
-            btn_row.addStretch()
-            self._cfg_drawer_lay.addLayout(btn_row)
+        btn_row.addWidget(conn_b)
+        btn_row.addWidget(test_b)
+        btn_row.addWidget(ver_b)
+        btn_row.addWidget(disc_b)
+        btn_row.addStretch()
+        self._cfg_drawer_lay.addLayout(btn_row)
 
     def _on_drive_folders_loaded(self, folders: list, err: str) -> None:
         if err:
@@ -1963,7 +2228,7 @@ class SettingsWorkspace(QWidget):
             r = QHBoxLayout()
             r.setSpacing(12)
             l = QLabel(label_txt)
-            l.setFixedWidth(190)
+            l.setFixedWidth(205)
             l.setFont(QFont(UI_FONT, 9, QFont.Weight.DemiBold))
             l.setStyleSheet(f"color: {M['text_secondary']}; background: transparent; border: none;")
             inp = QLineEdit(default_val)
@@ -2006,6 +2271,11 @@ class SettingsWorkspace(QWidget):
             str(cfg.get("default_phone") or ""),
             "e.g. +917654212171",
         )
+        test_msg_in = _field_row(
+            "Test Message Body",
+            "JARVIS WhatsApp Cloud API verification test.",
+            "Message text for Send Test Message",
+        )
 
         btn_row = QHBoxLayout()
         save_b = QPushButton("Save Credentials")
@@ -2036,6 +2306,20 @@ class SettingsWorkspace(QWidget):
         test_b.setCursor(Qt.CursorShape.PointingHandCursor)
         test_b.clicked.connect(lambda: (_save_wa(), self._start_test("whatsapp")))
 
+        send_test_b = QPushButton("Send WhatsApp Test Message")
+        send_test_b.setStyleSheet(_btn_secondary())
+        send_test_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        send_test_b.clicked.connect(
+            lambda: (
+                _save_wa(),
+                self._start_verify_action(
+                    "whatsapp",
+                    phone=def_phone_in.text().strip(),
+                    message=test_msg_in.text().strip(),
+                ),
+            )
+        )
+
         clear_b = QPushButton("Disconnect & Wipe Token")
         clear_b.setStyleSheet(_btn_danger())
         clear_b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2043,7 +2327,102 @@ class SettingsWorkspace(QWidget):
 
         btn_row.addWidget(save_b)
         btn_row.addWidget(test_b)
+        btn_row.addWidget(send_test_b)
         btn_row.addWidget(clear_b)
+        btn_row.addStretch()
+        self._cfg_drawer_lay.addLayout(btn_row)
+
+    def _populate_generic_drawer(self, iid: str, meta: dict[str, Any]) -> None:
+        """Render a schema-driven credential form for any BasePlugin connector."""
+        form = integrations.get_credential_form(iid)
+        fields = form.get("fields") or []
+        inputs: dict[str, tuple[str, Any]] = {}
+
+        for f in fields:
+            key = f["key"]
+            ftype = f.get("type", "text")
+            label = f["label"].rstrip(" *") + (" *" if f.get("required") else "")
+            r = QHBoxLayout()
+            r.setSpacing(12)
+            l = QLabel(label)
+            l.setFixedWidth(215)
+            l.setFont(QFont(UI_FONT, 9, QFont.Weight.DemiBold))
+            l.setStyleSheet(f"color: {M['text_secondary']}; background: transparent; border: none;")
+
+            if ftype == "boolean":
+                ctl = ModernToggle(bool(f.get("value") if f.get("value") != "" else f.get("default", False)))
+                r.addWidget(l)
+                r.addWidget(ctl)
+                r.addStretch()
+            elif ftype == "choice":
+                ctl = QComboBox()
+                ctl.addItems([str(o) for o in (f.get("options") or [])])
+                cur_v = str(f.get("value") or f.get("default") or "")
+                if cur_v:
+                    ctl.setCurrentText(cur_v)
+                ctl.setStyleSheet(_input_style())
+                r.addWidget(l)
+                r.addWidget(ctl, stretch=1)
+            else:
+                ctl = QLineEdit("" if f.get("secret") else str(f.get("value") or f.get("default") or ""))
+                ph = f.get("placeholder") or ""
+                if f.get("secret") and f.get("has_value"):
+                    ph = "Stored encrypted in vault — enter new value to replace"
+                ctl.setPlaceholderText(ph)
+                ctl.setStyleSheet(_input_style())
+                if f.get("secret"):
+                    ctl.setEchoMode(QLineEdit.EchoMode.Password)
+                r.addWidget(l)
+                r.addWidget(ctl, stretch=1)
+
+            self._cfg_drawer_lay.addLayout(r)
+            inputs[key] = (ftype, ctl)
+
+        def _collect_and_save() -> dict[str, Any]:
+            payload: dict[str, Any] = {}
+            for k, (ft, ctl) in inputs.items():
+                if ft == "boolean":
+                    payload[k] = bool(ctl.isChecked())
+                elif ft == "choice":
+                    payload[k] = ctl.currentText()
+                else:
+                    payload[k] = ctl.text()
+            st = integrations.configure_integration(iid, payload)
+            for k, (ft, ctl) in inputs.items():
+                if ft == "password" or any(x["key"] == k and x.get("secret") for x in fields):
+                    ctl.clear()
+            self._apply_integration_status(st)
+            self._show_integ_status(st.get("detail") or st.get("error") or st["state"], bool(st["configured"]))
+            return st
+
+        btn_row = QHBoxLayout()
+        save_b = QPushButton("Save Credentials")
+        save_b.setStyleSheet(_btn_primary())
+        save_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_b.clicked.connect(lambda: _collect_and_save())
+
+        conn_b = QPushButton("Connect" if meta["kind"] not in ("microsoft_oauth", "spotify_oauth") else "Connect via OAuth")
+        conn_b.setStyleSheet(_btn_secondary())
+        conn_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        conn_b.clicked.connect(lambda: (_collect_and_save(), self._start_connect(iid)))
+
+        test_b = QPushButton("Test Connection")
+        test_b.setStyleSheet(_btn_secondary())
+        test_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        test_b.clicked.connect(lambda: (_collect_and_save(), self._start_test(iid)))
+
+        ver_b = QPushButton(meta.get("sample_action_label", "Verify Real Action"))
+        ver_b.setStyleSheet(_btn_secondary())
+        ver_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        ver_b.clicked.connect(lambda: (_collect_and_save(), self._start_verify_action(iid)))
+
+        disc_b = QPushButton("Disconnect")
+        disc_b.setStyleSheet(_btn_danger())
+        disc_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        disc_b.clicked.connect(lambda: self._start_disconnect(iid))
+
+        for b in (save_b, conn_b, test_b, ver_b, disc_b):
+            btn_row.addWidget(b)
         btn_row.addStretch()
         self._cfg_drawer_lay.addLayout(btn_row)
 

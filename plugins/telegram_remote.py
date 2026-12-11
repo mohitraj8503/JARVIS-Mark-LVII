@@ -23,7 +23,9 @@ PLUGIN = {
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "enum": ["status", "start", "stop", "pair_info"]}
+            "action": {"type": "STRING", "enum": ["status", "start", "stop", "pair_info", "send_message"]},
+            "chat_id": {"type": "STRING", "description": "Optional Telegram chat ID for send_message."},
+            "message": {"type": "STRING", "description": "Message text for send_message."},
         },
         "required": ["action"],
     },
@@ -49,7 +51,18 @@ _SESSION = requests.Session()
 
 
 def _cfg() -> dict:
-    return get_plugin_config("telegram_remote")
+    cfg = dict(get_plugin_config("telegram_remote") or {})
+    if not cfg.get("bot_token"):
+        try:
+            import os
+            from core import integrations
+            sec = integrations._vault.load_secret("telegram") or {}
+            tok = str(sec.get("bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+            if tok:
+                cfg["bot_token"] = tok
+        except Exception:
+            pass
+    return cfg
 
 
 def _parse_ids(value) -> list[int]:
@@ -212,6 +225,29 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         return f"Telegram bridge is {'running' if _state['running'] else 'stopped'}. Approved chats: {len(_parse_ids(_cfg().get('allowed_chat_ids')))}."
     if action == "pair_info":
         return "Set a one-time pairing code in Telegram Remote settings, then send /pair YOUR_CODE from the Telegram account to approve it."
+    if action == "send_message":
+        from core import confirm, connectors, outcome
+        chat_id = str((parameters or {}).get("chat_id") or _cfg().get("default_chat_id") or "").strip()
+        text = str((parameters or {}).get("message") or (parameters or {}).get("text") or "").strip()
+        if not text:
+            return outcome.failed("telegram_remote", "Message text is required.")
+
+        def _do_send() -> str:
+            try:
+                res = connectors.telegram_send_message(chat_id, text)
+                mid = ((res.get("result") or {}).get("message_id")) or ""
+                return outcome.done("telegram_remote", chat_id=chat_id, message_id=mid, verified=True)
+            except Exception as exc:
+                return outcome.failed("telegram_remote", f"Telegram send failed: {exc}")
+
+        if confirm.pending_title():
+            return outcome.ask("telegram_remote", "another confirmation is waiting on screen")
+        return confirm.request(
+            key="telegram_remote",
+            title=f"Send Telegram message to {chat_id or 'default chat'}",
+            detail=f"Chat ID: {chat_id or '(default)'}\nMessage: {text[:200]}",
+            run=_do_send,
+        )
     if action == "start":
         with _LOCK:
             if _state["running"]:
