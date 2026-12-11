@@ -33,6 +33,8 @@ import json
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
+from core import reliability
+
 from .base import DEFAULT_CAPS, Field, FunctionCall
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -328,6 +330,30 @@ class _ToolCallBuffer:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+#  Reliability under the one-shot path
+# ─────────────────────────────────────────────────────────────────────────────
+# Why here and not in core/gemini.py: the ladder above this file already owns
+# "which model next", and it can only choose well if a failed rung means that
+# rung is down. A 503 raised while LM Studio reloads a model, or a read timeout
+# on a busy local server, is not that — it is the same rung a second later. The
+# boundary that can tell the difference is the one holding the socket, so the
+# retry sits here, next to the request it retries.
+#
+# The numbers are deliberately small. Whoever calls complete() has a next rung
+# to try, and spending time here delays the rung that could actually answer.
+_TRANSIENT_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+_RETRY_POLICY = reliability.RetryPolicy()
+_BREAKER_THRESHOLD = 5
+_BREAKER_COOLDOWN = 30.0
+# The retry budget has to fit inside a minute of waiting, backoff included. A
+# one-shot call with a 120-second timeout is waiting for a model to generate,
+# not for a network fault to clear, and three of those would be six minutes
+# before the caller heard anything — longer than the task engine waits before
+# requeueing it anyway.
+_RETRY_BUDGET_SECONDS = 60.0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 #  The provider
 # ─────────────────────────────────────────────────────────────────────────────
 class OpenAICompatLLM:
@@ -392,6 +418,18 @@ class OpenAICompatLLM:
         if self._vision_known and self._vision_known != self.model:
             self._vision_known = ""
 
+        # The breaker is per instance, and registry.build() caches instances by
+        # configuration — so it keeps its state across calls, and changing the
+        # model in the panel starts a fresh one. Named by address because that
+        # is what core/reliability.health() shows next to the state.
+        self._retry_policy = _RETRY_POLICY
+        self._breaker = reliability.CircuitBreaker(
+            f"llm:{self.base or 'unconfigured'}",
+            failure_threshold=_BREAKER_THRESHOLD,
+            cooldown=_BREAKER_COOLDOWN,
+            log=reliability.DEFAULT_LOG,
+        )
+
     # -- headers ------------------------------------------------------------
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -417,32 +455,117 @@ class OpenAICompatLLM:
     # -- one-shot, synchronous: this is what core/gemini.py's ladder uses ----
     def complete(self, messages: list[dict], tools: list[dict] | None = None,
                  *, timeout: float | None = None,
-                 temperature: float | None = None) -> tuple[str, list[FunctionCall]]:
+                 temperature: float | None = None,
+                 retry: bool = True) -> tuple[str, list[FunctionCall]]:
         """Text and any tool calls. Raises on failure so the ladder can read the
-        error, classify it and rest this rung exactly as it rests a Gemini one."""
+        error, classify it and rest this rung exactly as it rests a Gemini one.
+
+        `retry=False` is for probe(): a person pressing TEST is asking whether
+        the address works *now*, and they are watching the button. Nothing is
+        above that call to fall back to, so one answer — yes, or why not — is
+        worth more than three attempts and a breaker that might still be resting
+        from before they fixed the address.
+        """
+        native = bool(self._ollama_native)
+        url = self._ollama_native or f"{self.base}/chat/completions"
+        body = (self._ollama_payload(messages, tools, False, temperature)
+                if native else self._body(messages, tools, False, temperature))
+
+        # One switch, read once. With JARVIS_RELIABILITY=0 both the retry and
+        # the breaker are out of the way, and this is the request this file made
+        # before any of it existed.
+        active = retry and reliability.enabled()
+
+        def _request() -> dict:
+            return self._post_json(url, body, timeout or self.timeout, retry=active)
+
         try:
-            if self._ollama_native:
-                return self._complete_ollama_native(messages, tools,
-                                                    timeout or self.timeout,
-                                                    temperature)
-            with self._httpx.Client(timeout=timeout or self.timeout,
-                                    trust_env=self._trust_env) as cl:
-                r = cl.post(f"{self.base}/chat/completions",
-                            headers=self._headers(),
-                            json=self._body(messages, tools, False, temperature))
-                if r.status_code >= 400:
-                    raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
-                data = r.json()
+            if active:
+                # Only a failure that can pass counts toward opening the
+                # breaker. A 400 or a 401 means the server answered, and hiding
+                # a wrong model name behind "resting for 30s" helps nobody.
+                data = self._breaker.call(_request, count=self._is_transient)
+            else:
+                data = _request()
         except Exception as e:
             raise _with_address(e, self.base) from None
 
-        choice = (data.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
+        if native:
+            msg = data.get("message") or {}
+        else:
+            msg = (data.get("choices") or [{}])[0].get("message") or {}
         text = msg.get("content") or ""
         buf = _ToolCallBuffer()
         buf.feed([{"index": i, **tc} for i, tc in
                   enumerate(msg.get("tool_calls") or [])])
         return text, buf.drain()
+
+    def _post_json(self, url: str, body: dict, timeout: float,
+                   retry: bool = True) -> dict:
+        """One non-streaming request, retried while the failure is passing.
+
+        The two non-streaming endpoints — OpenAI's /chat/completions and
+        Ollama's native /api/chat — used to be the same six lines twice, and
+        both of them turned a 503 raised while a local server was reloading a
+        model into a rung the ladder had to give up on. Retrying costs one
+        request when the first one works.
+
+        A call whose timeout is long enough that three attempts would blow the
+        retry budget is not retried at all; see _fits_budget. That is the
+        background-task path, where 120 seconds per attempt is generation time
+        rather than a network fault.
+
+        Streaming is not on this path, deliberately. A reply that has started
+        arriving has already been spoken.
+        """
+        def _once() -> dict:
+            with self._httpx.Client(timeout=timeout,
+                                    trust_env=self._trust_env) as cl:
+                r = cl.post(url, headers=self._headers(), json=body)
+                if r.status_code >= 400:
+                    # The status rides on the exception so _is_transient can read
+                    # it without parsing text. The type stays RuntimeError: that
+                    # is what callers already catch, and core/gemini.py
+                    # classifies it by its "<code> <detail>" message.
+                    error = RuntimeError(f"{r.status_code} {_terse(r.text)}")
+                    error.status_code = r.status_code
+                    raise error
+                return r.json()
+
+        if not retry:
+            return _once()
+        policy = self._retry_policy
+        if not self._fits_budget(policy, timeout):
+            return _once()
+        return reliability.call_with_retry(
+            f"llm.complete:{self.model or 'unnamed'}", _once,
+            policy=policy, retry_on=self._is_transient,
+            log=reliability.DEFAULT_LOG)
+
+    @staticmethod
+    def _fits_budget(policy: reliability.RetryPolicy, timeout: float) -> bool:
+        """Whether every attempt plus the backoff between them fits a minute.
+
+        The 120-second timeout `core/tasks/brain.py` asks for does not: three of
+        those are six minutes before the task engine hears anything, longer than
+        it waits before requeueing a transient failure anyway.
+        """
+        backoff = sum(policy.delay_for(n, rand=lambda: 1.0)
+                      for n in range(1, policy.attempts))
+        return policy.attempts * timeout + backoff <= _RETRY_BUDGET_SECONDS
+
+    def _is_transient(self, exc: Exception) -> bool:
+        """Whether a second request could plausibly get a different answer.
+
+        Type and status rather than message text. A 400 is a body this server
+        will never accept, a 401 is a key that will not become right, and a
+        KeyError from our own parsing is a bug: retrying any of them spends the
+        ladder's time to learn nothing, and counting them toward the breaker
+        would report an outage where there is a setting to fix.
+        """
+        if getattr(exc, "status_code", None) in _TRANSIENT_STATUS:
+            return True
+        return isinstance(exc, self._httpx.TransportError)
 
     # -- Ollama native /api/chat (used when `think` must be controlled) -------
     def _ollama_payload(self, messages: list[dict], tools: list[dict] | None,
@@ -459,23 +582,6 @@ class OpenAICompatLLM:
         if temperature is not None:
             body["options"]["temperature"] = temperature
         return body
-
-    def _complete_ollama_native(self, messages: list[dict],
-                                tools: list[dict] | None, timeout: float,
-                                temperature: float | None) -> tuple[str, list[FunctionCall]]:
-        with self._httpx.Client(timeout=timeout, trust_env=self._trust_env) as cl:
-            r = cl.post(self._ollama_native,
-                        headers=self._headers(),
-                        json=self._ollama_payload(messages, tools, False, temperature))
-            if r.status_code >= 400:
-                raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
-            data = r.json()
-        msg = data.get("message") or {}
-        text = msg.get("content") or ""
-        buf = _ToolCallBuffer()
-        buf.feed([{"index": i, **tc} for i, tc in
-                  enumerate(msg.get("tool_calls") or [])])
-        return text, buf.drain()
 
     async def _chat_ollama_native(self, messages: list[dict],
                                   tools: list[dict] | None,
@@ -618,6 +724,11 @@ class OpenAICompatLLM:
                      "image_url": {"url": f"data:image/png;base64,{self._PIXEL}"}},
                 ]}], timeout=timeout)
             return True
+        except reliability.CircuitOpenError:
+            # The breaker refused the question, so there is no answer. Saying
+            # False here would be a measurement of nothing, and it would disable
+            # screen and camera tools for every later session with this model.
+            raise
         except Exception:
             return False
 
@@ -642,7 +753,13 @@ class OpenAICompatLLM:
         """
         if self._vision_known == self.model:
             return bool(self.caps.get("vision"))
-        seen = self.can_see()
+        try:
+            seen = self.can_see()
+        except reliability.CircuitOpenError:
+            # The breaker is resting, so nothing was measured. Keep what is
+            # already known and do not write a "cannot see" that would outlive
+            # the outage.
+            return bool(self.caps.get("vision"))
         self.caps["vision"] = seen
         self._vision_known = self.model
         if save is not None:
@@ -668,7 +785,7 @@ class OpenAICompatLLM:
         try:
             text, _ = self.complete(
                 [{"role": "user", "content": "Reply with the single word: ok"}],
-                timeout=20.0)
+                timeout=20.0, retry=False)
         except Exception as e:
             msg = str(e)
             if "401" in msg or "403" in msg:
@@ -682,6 +799,12 @@ class OpenAICompatLLM:
 
         took = time.monotonic() - t0
         note = ""
+        # The address answered, so whatever run of failures opened the breaker
+        # is over. Clearing it here is what makes TEST the button somebody
+        # presses after fixing the server: the vision check below and the next
+        # normal call both go through again, instead of being refused for the
+        # rest of the cooldown.
+        self._breaker.reset()
         if check_vision:
             self._vision_known = ""          # TEST always re-measures
             seen = self.ensure_vision_known()
