@@ -6,6 +6,7 @@ import hashlib
 import base64
 import json
 import re
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -14,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core.paths import get_data_dir, get_version
+from core.paths import get_data_dir, get_version, resource_path
 from core.proc import popen_hidden
 
 REPO_API_LATEST = "https://api.github.com/repos/mohitraj8503/JARVIS-Mark-LVII/releases/latest"
@@ -173,15 +174,28 @@ class ReleaseManifest:
 
 
 class UpdateManager:
+    """Update state for the app.
+
+    Every argument is optional, so callers that only need the version and the
+    saved preferences (the updater plugin, the Settings page) can use
+    ``UpdateManager()``. The defaults point at the bundled VERSION file and the
+    per-user data directory, so they work from any working directory and inside
+    a PyInstaller bundle.
+    """
+
     def __init__(
         self,
-        version_file: Path,
-        state_file: Path,
-        pinned_public_key_bytes: bytes,
+        version_file: Path | None = None,
+        state_file: Path | None = None,
+        pinned_public_key_bytes: bytes = b"",
     ):
-        self.version_file = Path(version_file)
-        self.state_file = Path(state_file)
-        self.pinned_public_key_bytes = pinned_public_key_bytes
+        self.version_file = Path(version_file) if version_file else resource_path("VERSION")
+        self.state_file = (
+            Path(state_file) if state_file
+            else get_data_dir() / "updates" / "updater_state.json"
+        )
+        self.pinned_public_key_bytes = pinned_public_key_bytes or b""
+        self.status = "unknown"
 
         self.state = {"previous_version": "", "history": []}
         if self.state_file.exists():
@@ -193,6 +207,13 @@ class UpdateManager:
                     self.state["history"] = []
             except (OSError, ValueError):
                 self.state = {"previous_version": "", "history": []}
+
+    def current_version(self) -> str:
+        """Return the installed version string, or "" when VERSION is missing."""
+        try:
+            return self.version_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
 
     @staticmethod
     def _parse_date(value: str) -> datetime:
@@ -365,12 +386,12 @@ def download_verified_manifest(manifest_url: str, public_key_b64: str,
 
 def check_github_latest(
     repo: str = "mohitraj8503/JARVIS-Mark-LVII",
-    version_file: str | Path = "VERSION",
+    version_file: str | Path | None = None,
 ) -> dict[str, Any]:
     """Check GitHub Releases API for a newer version than the installed VERSION."""
     import requests
 
-    mgr = UpdateManager(version_file, "config/updater_state.json", b"")
+    mgr = UpdateManager(version_file=version_file)
     resp = requests.get(
         f"https://api.github.com/repos/{repo}/releases/latest",
         headers={"Accept": "application/vnd.github+json"},
@@ -379,9 +400,9 @@ def check_github_latest(
     resp.raise_for_status()
     data = resp.json()
     latest_tag = str(data.get("tag_name") or "").strip().lstrip("vV")
-    cur_ver = Path(version_file).read_text(encoding="utf-8").strip() if Path(version_file).exists() else "0.6.5"
-    mgr.state["last_check"] = _utc_now().isoformat()
-    if latest_tag and _parse_version(latest_tag) > _parse_version(cur_ver):
+    cur_ver = mgr.current_version() or "0.0.0"
+    mgr.state["last_check"] = datetime.now(timezone.utc).isoformat()
+    if latest_tag and parse_semver(latest_tag) > parse_semver(cur_ver):
         mgr.status = "update_available"
     else:
         mgr.status = "up_to_date"
@@ -391,7 +412,7 @@ def check_github_latest(
 
 def start_background_auto_check(repo: str = "mohitraj8503/JARVIS-Mark-LVII") -> threading.Thread | None:
     """Start a non-blocking background update check on application startup."""
-    mgr = UpdateManager("VERSION", "config/updater_state.json", b"")
+    mgr = UpdateManager()
     if not mgr.state.get("auto_check", True):
         return None
 

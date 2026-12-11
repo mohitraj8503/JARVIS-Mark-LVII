@@ -2142,11 +2142,10 @@ class SettingsWorkspace(QWidget):
 
     # ── 8. Software Updates ─────────────────────────────────────────────────
     def _page_updates(self) -> QWidget:
-        from pathlib import Path
         from core import updater
 
-        mgr = updater.UpdateManager("VERSION", "config/updater_state.json", b"")
-        cur_ver = Path("VERSION").read_text(encoding="utf-8").strip() if Path("VERSION").exists() else "0.6.5"
+        mgr = updater.UpdateManager()
+        cur_ver = mgr.current_version() or "unknown"
         page, lay, status = self._page_shell(
             "Software Updates",
             f"Current version: v{cur_ver}  •  Channel: {mgr.state.get('channel', 'stable')}",
