@@ -978,6 +978,12 @@ class JarvisLive:
 
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
+            # Typed commands used to vanish here with no trace, so "it does not
+            # answer" had no evidence anywhere. Said at most once every 10s.
+            now = time.monotonic()
+            if now - getattr(self, "_no_session_note_at", 0.0) > 10.0:
+                self._no_session_note_at = now
+                self.ui.write_log("SYS: Not connected to the model yet — command not sent.")
             return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
@@ -1147,6 +1153,20 @@ class JarvisLive:
         mem_str    = format_memory_for_prompt(memory)
         sys_prompt = _load_system_prompt()
 
+        # A full name ("Mohit Raj") is for forms, not for speech. The name the
+        # model says is the preferred name from memory, else the first word of
+        # the configured name; a title ("Dr.") is skipped.
+        _call_name = ""
+        try:
+            _call_name = str((memory.get("identity", {})
+                                      .get("preferred_name", {}) or {})
+                                     .get("value", "") or "").strip()
+        except Exception:
+            _call_name = ""
+        if not _call_name and _user_name:
+            _call_name = next((w for w in _user_name.split()
+                               if w and not w.endswith(".")), "")
+
         now      = datetime.now()
         time_str = now.strftime("%A, %B %d, %Y — %I:%M %p")
         time_ctx = (
@@ -1159,8 +1179,9 @@ class JarvisLive:
         # Address form is a property of the language being spoken, so it is
         # stated as a principle rather than a two-language lookup — the model
         # already knows the respectful register of whatever language it is in.
-        _addr = (f"ADDRESS: Always call the user '{_user_name}'."
-                 if _user_name
+        _addr = (f"ADDRESS: Always call the user '{_call_name}'. That short form is "
+                 f"the name to say — never the full name '{_user_name}'."
+                 if _call_name
                  else 'ADDRESS: Address the user with the ordinary respectful form '
                       'for a superior in the language you are currently speaking — '
                       '"sir" in English, its everyday equivalent in any other '
@@ -2708,6 +2729,13 @@ class JarvisLive:
                         "(a VPN may be required)"
                     )
                 else:
+                    # Anything else (a tool schema the SDK rejected, a bad config
+                    # field) used to be printed and retried forever. On screen
+                    # that looked like "SLEEPING and deaf", so the reason is said
+                    # once per failure instead of only in the console.
+                    self.ui.write_log(
+                        f"ERR: Could not connect — {type(e).__name__}: {err_str[:160]}"
+                    )
                     self._conn_backoff = 3
             finally:
                 self.session = None
