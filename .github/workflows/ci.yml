@@ -60,7 +60,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller ruff
+          pip install pyinstaller ruff pytest
 
       - name: Static analysis and syntax check
         run: |
@@ -72,6 +72,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m unittest tests/test_drive_sync.py tests/test_whatsapp_and_platform.py -v
+          python -m pytest tests/test_reliability_layer.py -q
 
       - name: Build application bundle (PyInstaller)
         run: |
