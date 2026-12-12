@@ -88,6 +88,74 @@ _BRAND_SVGS: dict[str, str] = {
         '<path fill="#FFFFFF" d="M16.9 14.3c-.2-.1-1.4-.7-1.6-.8-.2-.1-.4-.1-.6.1-.2.2-.6.8-.8.9-.1.1-.3.2-.5.1-.2-.1-1-.4-1.9-1.2-.7-.6-1.2-1.4-1.3-1.6-.1-.2 0-.4.1-.5.1-.1.2-.3.3-.4.1-.1.1-.2.2-.4.1-.1 0-.3 0-.4 0-.1-.5-1.3-.7-1.8-.2-.5-.4-.4-.6-.4h-.5c-.2 0-.4.1-.6.3-.2.2-.8.8-.8 1.9 0 1.1.8 2.2.9 2.4.1.2 1.6 2.5 3.9 3.4.5.2 1 .4 1.3.5.5.2 1 .1 1.4.1.4-.1 1.4-.6 1.6-1.1.2-.5.2-1 .1-1.1-.1-.1-.2-.2-.5-.3z"/>'
         '</svg>'
     ),
+    "notion": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="3" y="3" width="18" height="18" rx="3" fill="#FFFFFF"/>'
+        '<path fill="#111827" d="M7.5 17.5V7h2.2l4.7 6.8V7h2.1v10.5h-2.1L9.6 10.6v6.9z"/>'
+        '</svg>'
+    ),
+    "slack": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="9.5" y="2.5" width="2.5" height="7" rx="1.25" fill="#36C5F0"/>'
+        '<rect x="13" y="2.5" width="2.5" height="2.5" rx="1.25" fill="#36C5F0"/>'
+        '<rect x="14.5" y="9.5" width="7" height="2.5" rx="1.25" fill="#2EB67D"/>'
+        '<rect x="19" y="13" width="2.5" height="2.5" rx="1.25" fill="#2EB67D"/>'
+        '<rect x="12" y="14.5" width="2.5" height="7" rx="1.25" fill="#ECB22E"/>'
+        '<rect x="8.5" y="19" width="2.5" height="2.5" rx="1.25" fill="#ECB22E"/>'
+        '<rect x="2.5" y="12" width="7" height="2.5" rx="1.25" fill="#E01E5A"/>'
+        '<rect x="2.5" y="8.5" width="2.5" height="2.5" rx="1.25" fill="#E01E5A"/>'
+        '</svg>'
+    ),
+    "telegram": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<circle cx="12" cy="12" r="10" fill="#26A5E4"/>'
+        '<path fill="#FFFFFF" d="M17.2 7.4 15.1 17c-.2.7-.6.9-1.2.6l-3.2-2.4-1.5 1.5c-.2.2-.3.3-.7.3l.2-3.3 6-5.4c.3-.2-.1-.4-.4-.1l-7.4 4.7-3.2-1c-.7-.2-.7-.7.1-1l12.5-4.8c.6-.2 1.1.1.9 1z"/>'
+        '</svg>'
+    ),
+    "discord": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="2" y="4" width="20" height="16" rx="5" fill="#5865F2"/>'
+        '<circle cx="9.2" cy="12" r="1.7" fill="#FFFFFF"/>'
+        '<circle cx="14.8" cy="12" r="1.7" fill="#FFFFFF"/>'
+        '<path fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" d="M8.5 15.5c2 1.1 5 1.1 7 0"/>'
+        '</svg>'
+    ),
+    "outlook": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="8" y="4" width="13" height="16" rx="2" fill="#0A66C2"/>'
+        '<path fill="#38BDF8" d="M8 7l6.5 4.5L21 7v2l-6.5 4.5L8 9z"/>'
+        '<rect x="2.5" y="6.5" width="10" height="11" rx="2" fill="#0078D4"/>'
+        '<circle cx="7.5" cy="12" r="2.7" fill="none" stroke="#FFFFFF" stroke-width="1.6"/>'
+        '</svg>'
+    ),
+    "github": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<circle cx="12" cy="12" r="10" fill="#181717"/>'
+        '<path fill="#FFFFFF" d="M12 5.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.2c-1.88.41-2.28-.9-2.28-.9-.3-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.61 1.04 1.6.74 1.99.57.06-.44.24-.74.43-.91-1.5-.17-3.08-.75-3.08-3.34 0-.74.26-1.34.7-1.81-.07-.17-.3-.87.07-1.81 0 0 .57-.18 1.87.69a6.5 6.5 0 0 1 3.4 0c1.3-.87 1.87-.69 1.87-.69.37.94.14 1.64.07 1.81.44.47.7 1.07.7 1.81 0 2.6-1.58 3.17-3.09 3.33.24.21.46.62.46 1.26v1.87c0 .18.12.4.47.33A6.8 6.8 0 0 0 12 5.2z"/>'
+        '</svg>'
+    ),
+    "spotify": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<circle cx="12" cy="12" r="10" fill="#1DB954"/>'
+        '<path fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" d="M7.2 9.8c3.2-1 6.8-.8 9.8.6"/>'
+        '<path fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" d="M8 12.8c2.6-.8 5.5-.6 8 .5"/>'
+        '<path fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" d="M8.8 15.6c2-.5 4.2-.4 6.1.4"/>'
+        '</svg>'
+    ),
+    "youtube": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="2" y="5" width="20" height="14" rx="4" fill="#FF0000"/>'
+        '<polygon points="10,8.8 16,12 10,15.2" fill="#FFFFFF"/>'
+        '</svg>'
+    ),
+    "browser": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<circle cx="12" cy="12" r="10" fill="#0EA5E9"/>'
+        '<ellipse cx="12" cy="12" rx="4.5" ry="9.5" fill="none" stroke="#FFFFFF" stroke-width="1.4"/>'
+        '<line x1="2.5" y1="12" x2="21.5" y2="12" stroke="#FFFFFF" stroke-width="1.4"/>'
+        '<path fill="none" stroke="#FFFFFF" stroke-width="1.3" d="M4.2 7.5h15.6M4.2 16.5h15.6"/>'
+        '</svg>'
+    ),
 }
 
 _CACHE: dict[tuple[str, str, int], QIcon] = {}

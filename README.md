@@ -105,6 +105,8 @@ cd JARVIS-Mark-LVII
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+playwright install chromium
+copy .env.example .env
 python main.py
 ```
 
@@ -130,6 +132,28 @@ python -m unittest tests/test_flight_booking.py -v
 Live search is search-only and depends on the configured browser and Gemini
 provider. Live seat maps and fare grids are not integrated. See the flight
 booking guide for workflow examples, failure scenarios, and other limitations.
+
+---
+
+## Integrations & Plugins Setup, Config & Known Limits
+
+All 13 integrations share a unified plugin framework (`core/plugin_framework.py`) with `BasePlugin` (`connect`, `disconnect`, `enable`, `health_check`, `retry`, `rate_limit`), encrypted secret storage (`Windows DPAPI` on Windows or `Fernet` with `0o600` key on macOS/Linux), schema-driven credential forms, and a **Live Status List** on the **Settings → Integrations & Plugins** page.
+
+### Configuration Options
+1. **In-App UI (Recommended)**: Open **Settings → Integrations & Plugins**, click **Setup** or **Configure** on any card, enter credentials (or import Google OAuth Desktop JSON / enter Google Client ID + Secret), click **Save Credentials** → **Connect** → **Test Connection**, then click the **Verify Action** button inside the drawer.
+2. **Environment Variables (`.env`)**: Copy `.env.example` to `.env` and fill in placeholders (never commit `.env` or `config/credentials_*.json`). `core.plugin_framework.load_env_file()` automatically loads `.env` at startup without overriding explicit OS environment variables.
+
+### Supported Integrations (13)
+- **Core 4**: Google Drive (read files & folder RAG sync), Gmail (list unread, read, draft, confirmed send), Google Calendar (list upcoming & confirmed event creation), WhatsApp (Meta Business Cloud API messaging + webhooks).
+- **Extended 9**: Notion, Slack, Telegram, Discord, Outlook (Microsoft Graph PKCE OAuth / Bearer), GitHub, Spotify, YouTube (Data API v3 + transcripts), Browser Connector (Playwright / CDP).
+
+### Known Limits
+- **Third-Party Accounts & Credentials Required**: No API keys, OAuth client secrets, or tokens are bundled. External services require your own developer app/tokens (see [INTEGRATIONS_SETUP.md](INTEGRATIONS_SETUP.md)).
+- **Google OAuth Testing Mode**: Unverified Google Cloud OAuth apps in *Testing* mode require adding your Gmail address under *Test Users* in Google Cloud Console; Desktop App OAuth Client JSON (not Service Account JSON) is required.
+- **WhatsApp Cloud API**: Requires an active Meta WhatsApp Business Phone Number ID and System User token; sandbox/test numbers only message verified test recipients until Meta business verification is completed.
+- **Mutating Voice Actions**: Sending emails/messages, creating calendar events, Notion pages, or GitHub issues via voice tools parks behind the explicit on-screen `confirm.request` banner so nothing mutates externally without user confirmation.
+- **Spotify Playback Control**: Controlling active playback (`play`/`pause`/`next`) generally requires Spotify Premium and an active Spotify Connect device (`204 No Content` is treated honestly as no active session).
+- **Rate Limits**: Client-side token-bucket rate limiting and exponential-backoff retries (`429`/`5xx`/timeouts) protect API quotas, but upstream provider daily quotas still apply.
 
 ---
 

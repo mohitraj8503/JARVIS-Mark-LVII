@@ -23,7 +23,15 @@ PLUGIN = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "enum": ["connect", "sync_now", "whats_new", "ask", "status", "purge"],
+                "enum": ["connect", "list_files", "read_file", "sync_now", "whats_new", "ask", "status", "purge"],
+            },
+            "file_id": {
+                "type": "STRING",
+                "description": "Google Drive file ID for action=read_file",
+            },
+            "query": {
+                "type": "STRING",
+                "description": "File name search query for action=list_files or action=read_file",
             },
             "question": {
                 "type": "STRING",
@@ -194,6 +202,24 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         if action == "connect":
             threading.Thread(target=_run_connect_bg, args=(player,), daemon=True).start()
             return "Opening browser to connect Google Drive (read-only)."
+
+        if action == "list_files":
+            query = str((parameters or {}).get("query") or "")
+            files = integrations.drive_list_files(query=query, max_results=12)
+            if not files:
+                return f"No Google Drive files matched '{query}'." if query else "No readable files found in Google Drive."
+            lines = [f"- [{f['id']}] {f['name']} ({f['mimeType']})" for f in files]
+            text = "Google Drive files:\n" + "\n".join(lines)
+            _show(player, "Google Drive Files", text)
+            return f"Found {len(files)} Google Drive file(s)."
+
+        if action == "read_file":
+            file_id = str((parameters or {}).get("file_id") or "")
+            query = str((parameters or {}).get("query") or "")
+            data = integrations.drive_read_file(file_id=file_id, query=query)
+            text = f"File: {data['name']} ({data['mimeType']})\n\n{data['content']}"
+            _show(player, f"Drive: {data['name']}", text)
+            return f"Read Google Drive file '{data['name']}': {data['content'][:220]}"
 
         if action == "sync_now":
             threading.Thread(target=_run_sync_bg, args=(player,), daemon=True).start()

@@ -30,6 +30,17 @@ from pathlib import Path
 from typing import Any
 
 from memory import config_manager
+from core.plugin_framework import (
+    BasePlugin,
+    CredentialField,
+    PluginFrameworkRegistry,
+    RateLimitConfig,
+    RetryConfig,
+    load_env_file,
+)
+
+# Load .env placeholders/secrets safely if present (never overrides explicit env vars)
+load_env_file()
 
 # ── Honest Connection States ──────────────────────────────────────────────────
 
@@ -110,6 +121,7 @@ INTEGRATIONS_META: dict[str, dict[str, Any]] = {
 
 _STATE_LOCK = threading.RLock()
 _MOCK_HANDLERS: dict[str, Any] = {}
+PLUGIN_FRAMEWORK = PluginFrameworkRegistry()
 
 
 def _is_test_mock_enabled() -> bool:
@@ -272,6 +284,59 @@ def find_google_oauth_client() -> Path | None:
     return None
 
 
+def get_google_oauth_client_config() -> dict[str, Any] | None:
+    """Return a Google OAuth client config dict from JSON file, vault, or .env."""
+    path = find_google_oauth_client()
+    if path is not None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and ("installed" in raw or "web" in raw):
+                return raw
+        except Exception:
+            pass
+
+    sec = _vault.load_secret("google_oauth_client") or {}
+    cid = str(sec.get("client_id") or os.environ.get("GOOGLE_OAUTH_CLIENT_ID") or "").strip()
+    csec = str(sec.get("client_secret") or os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET") or "").strip()
+    if cid and csec:
+        return {
+            "installed": {
+                "client_id": cid,
+                "client_secret": csec,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+                "redirect_uris": ["http://localhost"],
+            }
+        }
+    return None
+
+
+def configure_google_oauth_client(client_id: str, client_secret: str) -> tuple[bool, str]:
+    """Save Google OAuth Desktop Client ID & Secret into encrypted vault + config JSON."""
+    cid = (client_id or "").strip()
+    csec = (client_secret or "").strip()
+    if not cid or not csec:
+        return False, "Both Google OAuth Client ID and Client Secret are required."
+
+    payload = {
+        "installed": {
+            "client_id": cid,
+            "client_secret": csec,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+            "redirect_uris": ["http://localhost"],
+        }
+    }
+    _vault.save_secret("google_oauth_client", {"client_id": cid, "client_secret": csec})
+    dest = _base_dir() / "config" / "credentials_google.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    config_manager.save_plugin_config("google_oauth", {"client_json_path": "config/credentials_google.json"})
+    return True, "Google OAuth Client credentials saved. Click Connect to sign in with Google."
+
+
 def import_google_oauth_client(source_path: str) -> tuple[bool, str]:
     """Validate and copy a Google Cloud Desktop OAuth client JSON into config/."""
     src = Path(source_path).expanduser()
@@ -279,7 +344,12 @@ def import_google_oauth_client(source_path: str) -> tuple[bool, str]:
         return False, "Selected OAuth client file does not exist."
     try:
         raw = json.loads(src.read_text(encoding="utf-8"))
-        block = raw.get("installed") or raw.get("web")
+        if isinstance(raw, dict) and raw.get("type") == "service_account":
+            return False, (
+                "Service Account JSON is not supported for user OAuth. "
+                "Create an 'OAuth 2.0 Client ID (Desktop app)' in Google Cloud Console."
+            )
+        block = raw.get("installed") or raw.get("web") if isinstance(raw, dict) else None
         if not isinstance(block, dict) or not block.get("client_id"):
             return False, "Invalid Google OAuth client JSON (missing 'installed.client_id')."
     except Exception as exc:
@@ -318,11 +388,22 @@ _RUNTIME_STATE: dict[str, str] = {}
 
 def _has_config_for(integration_id: str) -> tuple[bool, str]:
     """Return (configured?, missing_reason) strictly from real backend config."""
+    if integration_id in PLUGIN_FRAMEWORK._plugins:
+        plugin = PLUGIN_FRAMEWORK.get(integration_id)
+        if plugin.auth_kind != "google_oauth" and integration_id != "whatsapp":
+            return plugin.is_configured()  # type: ignore[attr-defined]
+
+    if integration_id in PLUGIN_FRAMEWORK._plugins and integration_id not in ("gmail", "google_drive", "calendar", "whatsapp"):
+        return PLUGIN_FRAMEWORK.disconnect(integration_id)
+
     meta = INTEGRATIONS_META[integration_id]
     if meta["kind"] == "google_oauth":
-        client = find_google_oauth_client()
-        if client is None:
-            return False, "Missing Google OAuth Desktop Client JSON (config/credentials_google.json)."
+        client_cfg = get_google_oauth_client_config()
+        if client_cfg is None:
+            return False, (
+                "Missing Google OAuth Desktop Client JSON (config/credentials_google.json) "
+                "or GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET."
+            )
         return True, ""
 
     if integration_id == "whatsapp":
@@ -345,8 +426,13 @@ def _has_config_for(integration_id: str) -> tuple[bool, str]:
 def _has_token_for(integration_id: str) -> bool:
     if integration_id == "whatsapp":
         secret = _vault.load_secret("whatsapp") or {}
-        return bool(secret.get("access_token") or os.environ.get("WHATSAPP_ACCESS_TOKEN"))
-    if _vault.has_secret(integration_id):
+        return bool(str(secret.get("access_token") or os.environ.get("WHATSAPP_ACCESS_TOKEN") or "").strip())
+    if integration_id in PLUGIN_FRAMEWORK._plugins:
+        plugin = PLUGIN_FRAMEWORK.get(integration_id)
+        if plugin.auth_kind != "google_oauth":
+            return plugin.has_token()  # type: ignore[attr-defined]
+    secret = _vault.load_secret(integration_id)
+    if isinstance(secret, dict) and (secret.get("token") or secret.get("refresh_token")):
         return True
     if integration_id == "google_drive":
         legacy = _base_dir() / "config" / "drive_token.json"
@@ -435,6 +521,21 @@ def get_status(integration_id: str) -> dict[str, Any]:
                 detail = "Not connected. Click Connect to authenticate."
                 error = ""
 
+        extra: dict[str, Any] = {
+            "category": meta.get("category", "Integration"),
+            "enabled": True,
+            "sample_action_label": meta.get("sample_action_label", "Verify Real Action"),
+            "rate_limit": {},
+            "retry_policy": {},
+        }
+        if integration_id in PLUGIN_FRAMEWORK._plugins:
+            p = PLUGIN_FRAMEWORK.get(integration_id)
+            extra["category"] = p.category
+            extra["enabled"] = p.is_enabled()
+            extra["sample_action_label"] = p.sample_action_label
+            extra["rate_limit"] = p.rate_limiter.snapshot()
+            extra["retry_policy"] = p.retry_policy.snapshot()
+
         return {
             "id": integration_id,
             "name": meta["name"],
@@ -454,11 +555,17 @@ def get_status(integration_id: str) -> dict[str, Any]:
             "last_sync": str(persisted.get("last_sync") or ""),
             "permissions": list(persisted.get("permissions") or []),
             "vault_backend": _vault.backend_name(),
+            **extra,
         }
 
 
 def get_all_statuses() -> list[dict[str, Any]]:
     return [get_status(k) for k in INTEGRATIONS_META]
+
+
+def live_status_list() -> list[dict[str, Any]]:
+    """Return the unified live status list across all registered plugins."""
+    return PLUGIN_FRAMEWORK.live_status_list()
 
 
 def _migrate_legacy_drive_token_if_needed() -> None:
@@ -485,8 +592,17 @@ def _load_google_credentials(integration_id: str, auto_refresh: bool = True):
         _migrate_legacy_drive_token_if_needed()
 
     secret = _vault.load_secret(integration_id)
-    if not secret:
+    if not secret or not (secret.get("token") or secret.get("refresh_token")):
         raise PermissionError(f"{INTEGRATIONS_META[integration_id]['name']} has no stored OAuth credentials.")
+
+    if not secret.get("client_id") or not secret.get("client_secret"):
+        client_cfg = get_google_oauth_client_config() or {}
+        block = client_cfg.get("installed") or client_cfg.get("web") or {}
+        if block.get("client_id"):
+            secret = dict(secret)
+            secret.setdefault("client_id", block.get("client_id"))
+            secret.setdefault("client_secret", block.get("client_secret", ""))
+            secret.setdefault("token_uri", block.get("token_uri", "https://oauth2.googleapis.com/token"))
 
     scopes = INTEGRATIONS_META[integration_id]["scopes"]
     creds = Credentials.from_authorized_user_info(secret, scopes=scopes)
@@ -537,14 +653,14 @@ def connect_google(integration_id: str, timeout_seconds: int = 120) -> dict[str,
         res = _MOCK_HANDLERS[integration_id]("connect")
         return res
 
-    client_path = find_google_oauth_client()
-    if client_path is None:
+    client_cfg = get_google_oauth_client_config()
+    if client_cfg is None:
         return _update_persisted(
             integration_id,
             state=STATE_NOT_CONFIGURED,
             verified=False,
-            detail="Google OAuth Desktop Client JSON not found.",
-            error="Configure config/credentials_google.json or import a Google OAuth client JSON first.",
+            detail="Google OAuth Desktop Client JSON or Client ID/Secret not found.",
+            error="Import config/credentials_google.json or enter Google OAuth Client ID & Secret first.",
             last_checked=_now_iso(),
         )
 
@@ -571,7 +687,6 @@ def connect_google(integration_id: str, timeout_seconds: int = 120) -> dict[str,
     scopes = INTEGRATIONS_META[integration_id]["scopes"]
     state_nonce = secrets.token_urlsafe(32)
     try:
-        client_cfg = json.loads(client_path.read_text(encoding="utf-8"))
         flow = InstalledAppFlow.from_client_config(
             client_cfg,
             scopes=scopes,
@@ -625,6 +740,9 @@ def disconnect(integration_id: str) -> dict[str, Any]:
         res = _MOCK_HANDLERS[integration_id]("disconnect")
         return res
 
+    if integration_id in PLUGIN_FRAMEWORK._plugins and integration_id not in ("gmail", "google_drive", "calendar", "whatsapp"):
+        return PLUGIN_FRAMEWORK.disconnect(integration_id)
+
     meta = INTEGRATIONS_META[integration_id]
     secret = _vault.load_secret(integration_id)
     if meta["kind"] == "google_oauth" and secret:
@@ -665,13 +783,47 @@ def disconnect(integration_id: str) -> dict[str, Any]:
 
 # ── Real API Verification (Test Connection) ───────────────────────────────────
 
+def _extract_error_detail(body: str) -> str:
+    """Extract a clean human-readable message from JSON or text API error payloads."""
+    raw = (body or "").strip()
+    if not raw:
+        return "Empty error response"
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict):
+                msg = str(err.get("message") or "").strip()
+                reasons = [
+                    str(e.get("reason") or "")
+                    for e in (err.get("errors") or [])
+                    if isinstance(e, dict) and e.get("reason")
+                ]
+                if msg and reasons:
+                    return f"{msg} ({', '.join(reasons)})"
+                if msg:
+                    return msg
+            if isinstance(err, str) and err:
+                desc = str(parsed.get("error_description") or "").strip()
+                return f"{err}: {desc}" if desc else err
+            for k in ("message", "description", "detail"):
+                if parsed.get(k):
+                    return str(parsed[k])
+    except Exception:
+        pass
+    return raw[:220]
+
+
 def _classify_http_failure(integration_id: str, status_code: int, body: str) -> tuple[str, str]:
-    low = body.lower()
-    if status_code == 401 or "invalid_grant" in low or "invalid authentication" in low or "expired" in low:
-        return STATE_AUTH_EXPIRED, f"HTTP {status_code}: Authentication expired or revoked. Reconnect required."
-    if status_code == 403 or "insufficient" in low or "permission" in low or "accessnotconfigured" in low:
-        return STATE_PERMISSION_REQUIRED, f"HTTP {status_code}: Missing API permissions or API not enabled in Cloud Console."
-    return STATE_CONNECTION_ERROR, f"HTTP {status_code}: {body[:220]}"
+    detail = _extract_error_detail(body)
+    low = f"{body} {detail}".lower()
+    if status_code == 429 or "rate_limit" in low or "ratelimit" in low or "too many requests" in low:
+        return STATE_CONNECTION_ERROR, f"HTTP 429 (Rate Limited): {detail[:200]}"
+    if status_code == 401 or "invalid_grant" in low or "invalid authentication" in low or "expired" in low or "unauthorized" in low:
+        return STATE_AUTH_EXPIRED, f"HTTP {status_code}: {detail[:200]} — Reconnect required."
+    if status_code == 403 or "insufficient" in low or "permission" in low or "accessnotconfigured" in low or "forbidden" in low:
+        return STATE_PERMISSION_REQUIRED, f"HTTP {status_code}: {detail[:200]}"
+    return STATE_CONNECTION_ERROR, f"HTTP {status_code}: {detail[:220]}"
 
 
 def test_connection(integration_id: str) -> dict[str, Any]:
@@ -681,6 +833,9 @@ def test_connection(integration_id: str) -> dict[str, Any]:
 
     if _is_test_mock_enabled() and integration_id in _MOCK_HANDLERS:
         return _MOCK_HANDLERS[integration_id]("test")
+
+    if integration_id in PLUGIN_FRAMEWORK._plugins and integration_id not in ("gmail", "google_drive", "calendar", "whatsapp"):
+        return PLUGIN_FRAMEWORK.health_check(integration_id)
 
     configured, missing_msg = _has_config_for(integration_id)
     if not configured:
@@ -711,7 +866,7 @@ def test_connection(integration_id: str) -> dict[str, Any]:
         return _test_calendar()
     if integration_id == "whatsapp":
         return _test_whatsapp()
-    raise ValueError(f"Unsupported integration: {integration_id}")
+    return PLUGIN_FRAMEWORK.health_check(integration_id)
 
 
 def verify_all_saved_async(on_each: Any | None = None) -> threading.Thread:
@@ -750,7 +905,8 @@ def _test_gmail() -> dict[str, Any]:
         )
 
     try:
-        resp = requests.get(
+        resp = PLUGIN_FRAMEWORK.get("gmail").http_request(
+            "GET",
             "https://gmail.googleapis.com/gmail/v1/users/me/profile",
             headers={"Authorization": f"Bearer {creds.token}"},
             timeout=12,
@@ -798,7 +954,8 @@ def _test_drive() -> dict[str, Any]:
         )
 
     try:
-        resp = requests.get(
+        resp = PLUGIN_FRAMEWORK.get("google_drive").http_request(
+            "GET",
             "https://www.googleapis.com/drive/v3/about",
             params={"fields": "user(emailAddress,displayName),storageQuota(usage,limit)"},
             headers={"Authorization": f"Bearer {creds.token}"},
@@ -847,7 +1004,8 @@ def _test_calendar() -> dict[str, Any]:
         )
 
     try:
-        resp = requests.get(
+        resp = PLUGIN_FRAMEWORK.get("calendar").http_request(
+            "GET",
             "https://www.googleapis.com/calendar/v3/calendars/primary",
             headers={"Authorization": f"Bearer {creds.token}"},
             timeout=12,
@@ -897,7 +1055,8 @@ def _test_whatsapp() -> dict[str, Any]:
         )
 
     try:
-        resp = requests.get(
+        resp = PLUGIN_FRAMEWORK.get("whatsapp").http_request(
+            "GET",
             f"https://graph.facebook.com/v20.0/{phone_id}",
             params={"fields": "display_phone_number,verified_name,quality_rating"},
             headers={"Authorization": f"Bearer {token}"},
@@ -1154,6 +1313,261 @@ def calendar_list_events(days_ahead: int = 7, max_results: int = 15) -> list[dic
     return events
 
 
+# ── Unified Framework Plugins (Core 4 + Extra 9 Registration) ─────────────────
+
+class _GoogleOAuthBasePlugin(BasePlugin):
+    category = "Google Workspace"
+    auth_kind = "google_oauth"
+    rate_limit_config = RateLimitConfig(requests_per_minute=90, burst=15)
+    retry_config = RetryConfig(max_attempts=3, base_delay_sec=0.25, max_delay_sec=3.0)
+
+    def connect(self, **kwargs: Any) -> dict[str, Any]:
+        return connect_google(self.id, timeout_seconds=int(kwargs.get("timeout_seconds", 120)))
+
+    def disconnect(self) -> dict[str, Any]:
+        return disconnect(self.id)
+
+    def health_check(self) -> dict[str, Any]:
+        return test_connection(self.id)
+
+    def status(self) -> dict[str, Any]:
+        return get_status(self.id)
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        cid = str(values.get("client_id") or "").strip()
+        csec = str(values.get("client_secret") or "").strip()
+        if cid and csec:
+            ok, msg = configure_google_oauth_client(cid, csec)
+            if not ok:
+                raise ValueError(msg)
+        return self.status()
+
+
+class GoogleDrivePlugin(_GoogleOAuthBasePlugin):
+    id = "google_drive"
+    name = "Google Drive"
+    domain = "drive.google.com"
+    description = INTEGRATIONS_META["google_drive"]["description"]
+    plugin_tool_name = "google_drive"
+    config_namespace = "google_drive"
+    scopes = tuple(INTEGRATIONS_META["google_drive"]["scopes"])
+    setup_hint = INTEGRATIONS_META["google_drive"]["setup_hint"]
+    sample_action_label = "Verify Action: Read a Drive File"
+    credential_fields = (
+        CredentialField("client_id", "Google OAuth Client ID", "text", placeholder="xxxx.apps.googleusercontent.com", env_var="GOOGLE_OAUTH_CLIENT_ID"),
+        CredentialField("client_secret", "Google OAuth Client Secret", "password", secret=True, placeholder="GOCSPX-...", env_var="GOOGLE_OAUTH_CLIENT_SECRET"),
+        CredentialField("folder_ids", "Scoped Folder Links / IDs", "textarea", placeholder="One folder URL or ID per line"),
+        CredentialField("sync_hour", "Daily Sync Time (24h)", "text", default="08:00"),
+        CredentialField("max_file_mb", "Max File Size (MB)", "number", default="20"),
+    )
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        super().configure(values)
+        from core import drive_sync
+        patch_cfg: dict[str, Any] = {}
+        if "folder_ids" in values:
+            patch_cfg["folder_ids"] = drive_sync.parse_folder_ids(values.get("folder_ids"))
+        if "sync_hour" in values and str(values.get("sync_hour") or "").strip():
+            patch_cfg["sync_hour"] = str(values["sync_hour"]).strip()
+        if "max_file_mb" in values and str(values.get("max_file_mb") or "").strip():
+            patch_cfg["max_file_mb"] = float(values["max_file_mb"])
+        if "summarise" in values:
+            patch_cfg["summarise"] = bool(values["summarise"])
+        if patch_cfg:
+            config_manager.save_plugin_config("google_drive", patch_cfg)
+        return self.status()
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        file_id = str(kwargs.get("file_id") or "").strip()
+        query = str(kwargs.get("query") or "").strip()
+        data = self.retry(drive_read_file, file_id=file_id, query=query, max_chars=800)
+        preview = (data.get("content") or "")[:240].replace("\n", " ")
+        return {
+            "ok": True,
+            "action": "read_drive_file",
+            "summary": f"Read '{data['name']}' ({data['mimeType']}): {preview or '(empty file)'}",
+            "data": data,
+            "status": self.status(),
+        }
+
+
+class GmailPlugin(_GoogleOAuthBasePlugin):
+    id = "gmail"
+    name = "Gmail"
+    domain = "mail.google.com"
+    description = INTEGRATIONS_META["gmail"]["description"]
+    plugin_tool_name = "gmail_send_email"
+    config_namespace = "gmail"
+    scopes = tuple(INTEGRATIONS_META["gmail"]["scopes"])
+    setup_hint = INTEGRATIONS_META["gmail"]["setup_hint"]
+    sample_action_label = "Verify Action: List Unread Gmail"
+    credential_fields = (
+        CredentialField("client_id", "Google OAuth Client ID", "text", placeholder="xxxx.apps.googleusercontent.com", env_var="GOOGLE_OAUTH_CLIENT_ID"),
+        CredentialField("client_secret", "Google OAuth Client Secret", "password", secret=True, placeholder="GOCSPX-...", env_var="GOOGLE_OAUTH_CLIENT_SECRET"),
+    )
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        query = str(kwargs.get("query") or "is:unread")
+        max_results = int(kwargs.get("max_results") or 5)
+        msgs = self.retry(gmail_list_messages, query=query, max_results=max_results)
+        lines = [f"- {m.get('subject', '(no subject)')} ({m.get('from', '?')})" for m in msgs[:5]]
+        summary = (
+            f"Found {len(msgs)} unread message(s):\n" + "\n".join(lines)
+            if msgs else f"Verified Gmail API query '{query}': 0 matching messages."
+        )
+        return {
+            "ok": True,
+            "action": "list_unread_gmail",
+            "summary": summary,
+            "data": msgs,
+            "status": self.status(),
+        }
+
+
+class CalendarPlugin(_GoogleOAuthBasePlugin):
+    id = "calendar"
+    name = "Google Calendar"
+    domain = "calendar.google.com"
+    description = INTEGRATIONS_META["calendar"]["description"]
+    plugin_tool_name = "calendar_create_event"
+    config_namespace = "calendar"
+    scopes = tuple(INTEGRATIONS_META["calendar"]["scopes"])
+    setup_hint = INTEGRATIONS_META["calendar"]["setup_hint"]
+    sample_action_label = "Verify Action: Create Calendar Event"
+    credential_fields = (
+        CredentialField("client_id", "Google OAuth Client ID", "text", placeholder="xxxx.apps.googleusercontent.com", env_var="GOOGLE_OAUTH_CLIENT_ID"),
+        CredentialField("client_secret", "Google OAuth Client Secret", "password", secret=True, placeholder="GOCSPX-...", env_var="GOOGLE_OAUTH_CLIENT_SECRET"),
+    )
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        title = str(kwargs.get("title") or "JARVIS Verification Event").strip()
+        start_iso = str(kwargs.get("start_iso") or "").strip()
+        if not start_iso:
+            start_dt = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+            start_iso = start_dt.isoformat()
+        end_iso = str(kwargs.get("end_iso") or "").strip()
+        ev = self.retry(
+            calendar_create_event,
+            title=title,
+            start_iso=start_iso,
+            end_iso=end_iso,
+            description=str(kwargs.get("description") or "Created by JARVIS integration verification."),
+            reminder_minutes=int(kwargs.get("reminder_minutes", 15)),
+        )
+        return {
+            "ok": True,
+            "action": "create_calendar_event",
+            "summary": f"Created event '{ev.get('summary', title)}' (id={ev.get('id', '')})",
+            "data": ev,
+            "status": self.status(),
+        }
+
+
+class WhatsAppPlugin(BasePlugin):
+    id = "whatsapp"
+    name = "WhatsApp"
+    domain = "graph.facebook.com"
+    description = INTEGRATIONS_META["whatsapp"]["description"]
+    category = "Messaging"
+    auth_kind = "whatsapp_cloud"
+    plugin_tool_name = "whatsapp_send_message"
+    config_namespace = "whatsapp"
+    scopes = tuple(INTEGRATIONS_META["whatsapp"]["scopes"])
+    setup_hint = INTEGRATIONS_META["whatsapp"]["setup_hint"]
+    sample_action_label = "Verify Action: Send WhatsApp Test Message"
+    rate_limit_config = RateLimitConfig(requests_per_minute=60, burst=10)
+    retry_config = RetryConfig(max_attempts=3, base_delay_sec=0.25, max_delay_sec=3.0)
+    credential_fields = (
+        CredentialField("phone_number_id", "Business Phone Number ID", "text", required=True, placeholder="From Meta WhatsApp API Setup", env_var="WHATSAPP_PHONE_NUMBER_ID"),
+        CredentialField("access_token", "Permanent Access Token", "password", required=True, secret=True, placeholder="Meta System User Bearer Token", env_var="WHATSAPP_ACCESS_TOKEN"),
+        CredentialField("waba_id", "WhatsApp Business Account ID", "text", placeholder="Optional WABA ID", env_var="WHATSAPP_WABA_ID"),
+        CredentialField("app_id", "Meta App ID", "text", placeholder="e.g. 123456789012345", env_var="WHATSAPP_APP_ID"),
+        CredentialField("verify_token", "Webhook Verify Token", "password", secret=True, placeholder="Custom verify token", env_var="WHATSAPP_WEBHOOK_VERIFY_TOKEN"),
+        CredentialField("app_secret", "Meta App Secret (HMAC)", "password", secret=True, placeholder="Optional for X-Hub-Signature-256", env_var="WHATSAPP_APP_SECRET"),
+        CredentialField("webhook_url", "Webhook Callback URL", "text", default="https://localhost:8001/webhooks/whatsapp"),
+        CredentialField("default_phone", "Default Recipient Phone", "text", placeholder="e.g. +917654212171", env_var="WHATSAPP_DEFAULT_PHONE"),
+    )
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        return whatsapp_configure(
+            app_id=str(values.get("app_id") or ""),
+            phone_number_id=str(values.get("phone_number_id") or ""),
+            waba_id=str(values.get("waba_id") or ""),
+            access_token=str(values.get("access_token") or ""),
+            verify_token=str(values.get("verify_token") or ""),
+            app_secret=str(values.get("app_secret") or ""),
+            webhook_url=str(values.get("webhook_url") or ""),
+            default_phone=str(values.get("default_phone") or ""),
+        )
+
+    def connect(self, **kwargs: Any) -> dict[str, Any]:
+        if kwargs:
+            self.configure(kwargs)
+        return self.health_check()
+
+    def disconnect(self) -> dict[str, Any]:
+        return disconnect("whatsapp")
+
+    def health_check(self) -> dict[str, Any]:
+        return test_connection("whatsapp")
+
+    def status(self) -> dict[str, Any]:
+        return get_status("whatsapp")
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        cfg = config_manager.get_plugin_config("whatsapp")
+        phone = str(kwargs.get("phone") or cfg.get("default_phone") or os.environ.get("WHATSAPP_DEFAULT_PHONE") or "").strip()
+        if not phone:
+            raise ValueError("Provide a recipient phone number (or save Default Recipient Phone) to send a test message.")
+        message = str(kwargs.get("message") or "JARVIS WhatsApp Cloud API verification test.").strip()
+        res = self.retry(whatsapp_send_message, phone, message)
+        msgs = res.get("messages") or []
+        msg_id = str(msgs[0].get("id") or "") if msgs and isinstance(msgs[0], dict) else ""
+        return {
+            "ok": True,
+            "action": "send_whatsapp_test",
+            "summary": f"Sent WhatsApp test message to {phone} (id={msg_id or 'accepted'}).",
+            "data": res,
+            "status": self.status(),
+        }
+
+
+# Register Core 4 + Extra 9 Connectors
+for _core_plugin in (GoogleDrivePlugin(), GmailPlugin(), CalendarPlugin(), WhatsAppPlugin()):
+    PLUGIN_FRAMEWORK.register(_core_plugin)
+
+from core import connectors as _connectors  # noqa: E402
+_connectors.register_connectors(PLUGIN_FRAMEWORK, INTEGRATIONS_META)
+
+
+def get_framework() -> PluginFrameworkRegistry:
+    return PLUGIN_FRAMEWORK
+
+
+def get_credential_form(integration_id: str) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.credential_form(integration_id)
+
+
+def configure_integration(integration_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.configure(integration_id, values)
+
+
+def connect_integration(integration_id: str, **kwargs: Any) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.connect(integration_id, **kwargs)
+
+
+def enable_integration(integration_id: str, enabled: bool = True) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.enable(integration_id, enabled)
+
+
+def health_check(integration_id: str) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.health_check(integration_id)
+
+
+def verify_action(integration_id: str, **kwargs: Any) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.verify_action(integration_id, **kwargs)
+
+
 def calendar_create_event(
     title: str,
     start_iso: str,
@@ -1227,6 +1641,145 @@ def drive_list_folders(max_results: int = 25) -> list[dict[str, str]]:
         for f in (resp.json().get("files") or [])
         if f.get("id")
     ]
+
+
+def drive_list_files(folder_id: str = "", query: str = "", max_results: int = 15) -> list[dict[str, Any]]:
+    """List readable files from Google Drive (optionally filtered by folder or name query)."""
+    import requests
+
+    creds = _load_google_credentials("google_drive")
+    clauses = ["mimeType != 'application/vnd.google-apps.folder'", "trashed = false"]
+    if folder_id.strip():
+        safe_fid = folder_id.strip().replace("'", "")
+        clauses.append(f"'{safe_fid}' in parents")
+    if query.strip():
+        safe_q = query.strip().replace("'", "\\'")
+        clauses.append(f"name contains '{safe_q}'")
+
+    resp = requests.get(
+        "https://www.googleapis.com/drive/v3/files",
+        params={
+            "q": " and ".join(clauses),
+            "fields": "files(id,name,mimeType,size,modifiedTime,webViewLink)",
+            "orderBy": "modifiedTime desc",
+            "pageSize": max(1, min(50, int(max_results))),
+        },
+        headers={"Authorization": f"Bearer {creds.token}"},
+        timeout=15,
+    )
+    if resp.status_code != 200:
+        st, err = _classify_http_failure("google_drive", resp.status_code, resp.text)
+        _update_persisted("google_drive", state=st, verified=False, error=err, last_checked=_now_iso())
+        raise RuntimeError(err)
+
+    return [
+        {
+            "id": f["id"],
+            "name": f.get("name", f["id"]),
+            "mimeType": f.get("mimeType", ""),
+            "size": int(f.get("size") or 0),
+            "modifiedTime": f.get("modifiedTime", ""),
+            "webViewLink": f.get("webViewLink", ""),
+        }
+        for f in (resp.json().get("files") or [])
+        if f.get("id")
+    ]
+
+
+def drive_read_file(file_id: str = "", query: str = "", max_chars: int = 8000) -> dict[str, Any]:
+    """Read a real file's text/content from Google Drive by file_id or search query."""
+    import io
+    import requests
+
+    creds = _load_google_credentials("google_drive")
+    headers = {"Authorization": f"Bearer {creds.token}"}
+    target_id = (file_id or "").strip()
+
+    if not target_id:
+        matches = drive_list_files(query=query, max_results=5)
+        if not matches:
+            raise FileNotFoundError(
+                f"No files found in Google Drive matching '{query}'." if query else "No files found in Google Drive."
+            )
+        target_id = matches[0]["id"]
+
+    meta_resp = requests.get(
+        f"https://www.googleapis.com/drive/v3/files/{target_id}",
+        params={"fields": "id,name,mimeType,size,modifiedTime,webViewLink"},
+        headers=headers,
+        timeout=15,
+    )
+    if meta_resp.status_code != 200:
+        st, err = _classify_http_failure("google_drive", meta_resp.status_code, meta_resp.text)
+        _update_persisted("google_drive", state=st, verified=False, error=err, last_checked=_now_iso())
+        raise RuntimeError(err)
+
+    fmeta = meta_resp.json()
+    mime = str(fmeta.get("mimeType") or "")
+    export_map = {
+        "application/vnd.google-apps.document": "text/plain",
+        "application/vnd.google-apps.spreadsheet": "text/csv",
+        "application/vnd.google-apps.presentation": "text/plain",
+    }
+
+    if mime in export_map:
+        dl_resp = requests.get(
+            f"https://www.googleapis.com/drive/v3/files/{target_id}/export",
+            params={"mimeType": export_map[mime]},
+            headers=headers,
+            timeout=25,
+        )
+    else:
+        dl_resp = requests.get(
+            f"https://www.googleapis.com/drive/v3/files/{target_id}",
+            params={"alt": "media"},
+            headers=headers,
+            timeout=25,
+        )
+
+    if dl_resp.status_code != 200:
+        st, err = _classify_http_failure("google_drive", dl_resp.status_code, dl_resp.text)
+        _update_persisted("google_drive", state=st, verified=False, error=err, last_checked=_now_iso())
+        raise RuntimeError(err)
+
+    content = ""
+    if mime == "application/pdf" or str(fmeta.get("name", "")).lower().endswith(".pdf"):
+        try:
+            import PyPDF2
+            reader = PyPDF2.PdfReader(io.BytesIO(dl_resp.content))
+            content = "\n".join(page.extract_text() or "" for page in reader.pages[:15])
+        except Exception:
+            content = dl_resp.content.decode("utf-8", errors="replace")
+    elif mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" or str(fmeta.get("name", "")).lower().endswith(".docx"):
+        try:
+            import docx
+            doc = docx.Document(io.BytesIO(dl_resp.content))
+            content = "\n".join(p.text for p in doc.paragraphs)
+        except Exception:
+            content = dl_resp.content.decode("utf-8", errors="replace")
+    else:
+        content = dl_resp.content.decode("utf-8", errors="replace")
+
+    content = content.strip()
+    truncated = len(content) > max_chars
+    _update_persisted(
+        "google_drive",
+        state=STATE_CONNECTED,
+        verified=True,
+        last_sync=_now_iso(),
+        last_checked=_now_iso(),
+        detail=f"Read Drive file '{fmeta.get('name', target_id)}'.",
+        error="",
+    )
+    return {
+        "id": fmeta.get("id", target_id),
+        "name": fmeta.get("name", target_id),
+        "mimeType": mime,
+        "modifiedTime": fmeta.get("modifiedTime", ""),
+        "webViewLink": fmeta.get("webViewLink", ""),
+        "content": content[:max_chars],
+        "truncated": truncated,
+    }
 
 
 def record_drive_sync_result(ok: bool, summary: str, error: str = "") -> dict[str, Any]:
@@ -1383,3 +1936,258 @@ def whatsapp_parse_webhook(payload: dict[str, Any]) -> list[dict[str, str]]:
                     "text": str((msg.get("text") or {}).get("body") or ""),
                 })
     return events
+
+
+# ── Unified Framework Plugins (Core 4 + Extra 9 Registration) ─────────────────
+
+class _GoogleOAuthBasePlugin(BasePlugin):
+    category = "Google Workspace"
+    auth_kind = "google_oauth"
+    rate_limit_config = RateLimitConfig(requests_per_minute=90, burst=15)
+    retry_config = RetryConfig(max_attempts=3, base_delay_sec=0.25, max_delay_sec=3.0)
+
+    def connect(self, **kwargs: Any) -> dict[str, Any]:
+        return connect_google(self.id, timeout_seconds=int(kwargs.get("timeout_seconds", 120)))
+
+    def disconnect(self) -> dict[str, Any]:
+        return disconnect(self.id)
+
+    def health_check(self) -> dict[str, Any]:
+        return test_connection(self.id)
+
+    def status(self) -> dict[str, Any]:
+        return get_status(self.id)
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        cid = str(values.get("client_id") or "").strip()
+        csec = str(values.get("client_secret") or "").strip()
+        if cid and csec:
+            ok, msg = configure_google_oauth_client(cid, csec)
+            if not ok:
+                raise ValueError(msg)
+        return self.status()
+
+
+class GoogleDrivePlugin(_GoogleOAuthBasePlugin):
+    id = "google_drive"
+    name = "Google Drive"
+    domain = "drive.google.com"
+    description = INTEGRATIONS_META["google_drive"]["description"]
+    plugin_tool_name = "google_drive"
+    config_namespace = "google_drive"
+    scopes = tuple(INTEGRATIONS_META["google_drive"]["scopes"])
+    setup_hint = INTEGRATIONS_META["google_drive"]["setup_hint"]
+    sample_action_label = "Verify Action: Read a Drive File"
+    credential_fields = (
+        CredentialField("client_id", "Google OAuth Client ID", "text", placeholder="xxxx.apps.googleusercontent.com", env_var="GOOGLE_OAUTH_CLIENT_ID"),
+        CredentialField("client_secret", "Google OAuth Client Secret", "password", secret=True, placeholder="GOCSPX-...", env_var="GOOGLE_OAUTH_CLIENT_SECRET"),
+        CredentialField("folder_ids", "Scoped Folder Links / IDs", "textarea", placeholder="One folder URL or ID per line"),
+        CredentialField("sync_hour", "Daily Sync Time (24h)", "text", default="08:00"),
+        CredentialField("max_file_mb", "Max File Size (MB)", "number", default="20"),
+    )
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        super().configure(values)
+        from core import drive_sync
+        patch_cfg: dict[str, Any] = {}
+        if "folder_ids" in values:
+            patch_cfg["folder_ids"] = drive_sync.parse_folder_ids(values.get("folder_ids"))
+        if "sync_hour" in values and str(values.get("sync_hour") or "").strip():
+            patch_cfg["sync_hour"] = str(values["sync_hour"]).strip()
+        if "max_file_mb" in values and str(values.get("max_file_mb") or "").strip():
+            patch_cfg["max_file_mb"] = float(values["max_file_mb"])
+        if "summarise" in values:
+            patch_cfg["summarise"] = bool(values["summarise"])
+        if patch_cfg:
+            config_manager.save_plugin_config("google_drive", patch_cfg)
+        return self.status()
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        file_id = str(kwargs.get("file_id") or "").strip()
+        query = str(kwargs.get("query") or "").strip()
+        data = self.retry(drive_read_file, file_id=file_id, query=query, max_chars=800)
+        preview = (data.get("content") or "")[:240].replace("\n", " ")
+        return {
+            "ok": True,
+            "action": "read_drive_file",
+            "summary": f"Read '{data['name']}' ({data['mimeType']}): {preview or '(empty file)'}",
+            "data": data,
+            "status": self.status(),
+        }
+
+
+class GmailPlugin(_GoogleOAuthBasePlugin):
+    id = "gmail"
+    name = "Gmail"
+    domain = "mail.google.com"
+    description = INTEGRATIONS_META["gmail"]["description"]
+    plugin_tool_name = "gmail_send_email"
+    config_namespace = "gmail"
+    scopes = tuple(INTEGRATIONS_META["gmail"]["scopes"])
+    setup_hint = INTEGRATIONS_META["gmail"]["setup_hint"]
+    sample_action_label = "Verify Action: List Unread Gmail"
+    credential_fields = (
+        CredentialField("client_id", "Google OAuth Client ID", "text", placeholder="xxxx.apps.googleusercontent.com", env_var="GOOGLE_OAUTH_CLIENT_ID"),
+        CredentialField("client_secret", "Google OAuth Client Secret", "password", secret=True, placeholder="GOCSPX-...", env_var="GOOGLE_OAUTH_CLIENT_SECRET"),
+    )
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        query = str(kwargs.get("query") or "is:unread")
+        max_results = int(kwargs.get("max_results") or 5)
+        msgs = self.retry(gmail_list_messages, query=query, max_results=max_results)
+        lines = [f"- {m.get('subject', '(no subject)')} ({m.get('from', '?')})" for m in msgs[:5]]
+        summary = (
+            f"Found {len(msgs)} unread message(s):\n" + "\n".join(lines)
+            if msgs else f"Verified Gmail API query '{query}': 0 matching messages."
+        )
+        return {
+            "ok": True,
+            "action": "list_unread_gmail",
+            "summary": summary,
+            "data": msgs,
+            "status": self.status(),
+        }
+
+
+class CalendarPlugin(_GoogleOAuthBasePlugin):
+    id = "calendar"
+    name = "Google Calendar"
+    domain = "calendar.google.com"
+    description = INTEGRATIONS_META["calendar"]["description"]
+    plugin_tool_name = "calendar_create_event"
+    config_namespace = "calendar"
+    scopes = tuple(INTEGRATIONS_META["calendar"]["scopes"])
+    setup_hint = INTEGRATIONS_META["calendar"]["setup_hint"]
+    sample_action_label = "Verify Action: Create Calendar Event"
+    credential_fields = (
+        CredentialField("client_id", "Google OAuth Client ID", "text", placeholder="xxxx.apps.googleusercontent.com", env_var="GOOGLE_OAUTH_CLIENT_ID"),
+        CredentialField("client_secret", "Google OAuth Client Secret", "password", secret=True, placeholder="GOCSPX-...", env_var="GOOGLE_OAUTH_CLIENT_SECRET"),
+    )
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        title = str(kwargs.get("title") or "JARVIS Verification Event").strip()
+        start_iso = str(kwargs.get("start_iso") or "").strip()
+        if not start_iso:
+            start_dt = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+            start_iso = start_dt.isoformat()
+        end_iso = str(kwargs.get("end_iso") or "").strip()
+        ev = self.retry(
+            calendar_create_event,
+            title=title,
+            start_iso=start_iso,
+            end_iso=end_iso,
+            description=str(kwargs.get("description") or "Created by JARVIS integration verification."),
+            reminder_minutes=int(kwargs.get("reminder_minutes", 15)),
+        )
+        return {
+            "ok": True,
+            "action": "create_calendar_event",
+            "summary": f"Created event '{ev.get('summary', title)}' (id={ev.get('id', '')})",
+            "data": ev,
+            "status": self.status(),
+        }
+
+
+class WhatsAppPlugin(BasePlugin):
+    id = "whatsapp"
+    name = "WhatsApp"
+    domain = "graph.facebook.com"
+    description = INTEGRATIONS_META["whatsapp"]["description"]
+    category = "Messaging"
+    auth_kind = "whatsapp_cloud"
+    plugin_tool_name = "whatsapp_send_message"
+    config_namespace = "whatsapp"
+    scopes = tuple(INTEGRATIONS_META["whatsapp"]["scopes"])
+    setup_hint = INTEGRATIONS_META["whatsapp"]["setup_hint"]
+    sample_action_label = "Verify Action: Send WhatsApp Test Message"
+    rate_limit_config = RateLimitConfig(requests_per_minute=60, burst=10)
+    retry_config = RetryConfig(max_attempts=3, base_delay_sec=0.25, max_delay_sec=3.0)
+    credential_fields = (
+        CredentialField("phone_number_id", "Business Phone Number ID", "text", required=True, placeholder="From Meta WhatsApp API Setup", env_var="WHATSAPP_PHONE_NUMBER_ID"),
+        CredentialField("access_token", "Permanent Access Token", "password", required=True, secret=True, placeholder="Meta System User Bearer Token", env_var="WHATSAPP_ACCESS_TOKEN"),
+        CredentialField("waba_id", "WhatsApp Business Account ID", "text", placeholder="Optional WABA ID", env_var="WHATSAPP_WABA_ID"),
+        CredentialField("app_id", "Meta App ID", "text", placeholder="e.g. 123456789012345", env_var="WHATSAPP_APP_ID"),
+        CredentialField("verify_token", "Webhook Verify Token", "password", secret=True, placeholder="Custom verify token", env_var="WHATSAPP_WEBHOOK_VERIFY_TOKEN"),
+        CredentialField("app_secret", "Meta App Secret (HMAC)", "password", secret=True, placeholder="Optional for X-Hub-Signature-256", env_var="WHATSAPP_APP_SECRET"),
+        CredentialField("webhook_url", "Webhook Callback URL", "text", default="https://localhost:8001/webhooks/whatsapp"),
+        CredentialField("default_phone", "Default Recipient Phone", "text", placeholder="e.g. +917654212171", env_var="WHATSAPP_DEFAULT_PHONE"),
+    )
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        return whatsapp_configure(
+            app_id=str(values.get("app_id") or ""),
+            phone_number_id=str(values.get("phone_number_id") or ""),
+            waba_id=str(values.get("waba_id") or ""),
+            access_token=str(values.get("access_token") or ""),
+            verify_token=str(values.get("verify_token") or ""),
+            app_secret=str(values.get("app_secret") or ""),
+            webhook_url=str(values.get("webhook_url") or ""),
+            default_phone=str(values.get("default_phone") or ""),
+        )
+
+    def connect(self, **kwargs: Any) -> dict[str, Any]:
+        if kwargs:
+            self.configure(kwargs)
+        return self.health_check()
+
+    def disconnect(self) -> dict[str, Any]:
+        return disconnect("whatsapp")
+
+    def health_check(self) -> dict[str, Any]:
+        return test_connection("whatsapp")
+
+    def status(self) -> dict[str, Any]:
+        return get_status("whatsapp")
+
+    def verify_action(self, **kwargs: Any) -> dict[str, Any]:
+        cfg = config_manager.get_plugin_config("whatsapp")
+        phone = str(kwargs.get("phone") or cfg.get("default_phone") or os.environ.get("WHATSAPP_DEFAULT_PHONE") or "").strip()
+        if not phone:
+            raise ValueError("Provide a recipient phone number (or save Default Recipient Phone) to send a test message.")
+        message = str(kwargs.get("message") or "JARVIS WhatsApp Cloud API verification test.").strip()
+        res = self.retry(whatsapp_send_message, phone, message)
+        msgs = res.get("messages") or []
+        msg_id = str(msgs[0].get("id") or "") if msgs and isinstance(msgs[0], dict) else ""
+        return {
+            "ok": True,
+            "action": "send_whatsapp_test",
+            "summary": f"Sent WhatsApp test message to {phone} (id={msg_id or 'accepted'}).",
+            "data": res,
+            "status": self.status(),
+        }
+
+
+# Register Core 4 + Extra 9 Connectors
+for _core_plugin in (GoogleDrivePlugin(), GmailPlugin(), CalendarPlugin(), WhatsAppPlugin()):
+    PLUGIN_FRAMEWORK.register(_core_plugin)
+
+from core import connectors as _connectors  # noqa: E402
+_connectors.register_connectors(PLUGIN_FRAMEWORK, INTEGRATIONS_META)
+
+
+def get_framework() -> PluginFrameworkRegistry:
+    return PLUGIN_FRAMEWORK
+
+
+def get_credential_form(integration_id: str) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.credential_form(integration_id)
+
+
+def configure_integration(integration_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.configure(integration_id, values)
+
+
+def connect_integration(integration_id: str, **kwargs: Any) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.connect(integration_id, **kwargs)
+
+
+def enable_integration(integration_id: str, enabled: bool = True) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.enable(integration_id, enabled)
+
+
+def health_check(integration_id: str) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.health_check(integration_id)
+
+
+def verify_action(integration_id: str, **kwargs: Any) -> dict[str, Any]:
+    return PLUGIN_FRAMEWORK.verify_action(integration_id, **kwargs)

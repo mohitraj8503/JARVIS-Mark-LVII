@@ -15,8 +15,9 @@ config/certs/
 # A LINKED WhatsApp session — committing it hands somebody your WhatsApp
 # account, not just a key
 config/whatsapp_web/
-# Google OAuth tokens (Gmail / Calendar plugins)
+# Google OAuth tokens (Gmail / Calendar / Drive plugins)
 **/token*.json
+config/drive_token.json
 config/secrets/
 # Google OAuth client secrets
 **/client_secret*.json
