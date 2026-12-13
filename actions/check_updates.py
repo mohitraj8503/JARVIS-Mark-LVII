@@ -28,7 +28,7 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         if not res.get("ok"):
             msg = f"Update failed: {res.get('error', 'unknown error')}"
         elif res.get("installed"):
-            msg = f"Downloading and installing JARVIS v{res['version']} silently now."
+            msg = res.get("message") or f"JARVIS v{res['version']} installs when the app closes."
         else:
             msg = res.get("message") or f"Downloaded update to {res.get('path', '')}."
     else:

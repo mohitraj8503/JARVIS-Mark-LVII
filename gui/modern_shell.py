@@ -2558,5 +2558,26 @@ class SettingsWorkspace(QWidget):
 
         chk_btn.clicked.connect(_do_check)
         lay.addWidget(chk_btn)
+
+        inst_btn = QPushButton("Download & Install Update")
+        inst_btn.setStyleSheet(_btn_primary())
+        inst_btn.setFixedWidth(240)
+
+        def _do_install() -> None:
+            status.setText("Downloading and checking the update...")
+
+            def _bg() -> None:
+                try:
+                    res = updater.download_and_install_update()
+                    self._update_check_done.emit(
+                        res.get("message") or res.get("error") or "Update finished."
+                    )
+                except Exception as exc:
+                    self._update_check_done.emit(f"Update failed: {exc}")
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        inst_btn.clicked.connect(_do_install)
+        lay.addWidget(inst_btn)
         lay.addStretch(1)
         return page

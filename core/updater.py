@@ -6,6 +6,7 @@ import hashlib
 import base64
 import json
 import re
+import shutil
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -56,13 +57,24 @@ def check_for_update(manifest_url: str = REPO_API_LATEST) -> dict[str, Any]:
         assets = data.get("assets") or []
         setup_url = ""
         setup_name = ""
+        deb_url = ""
+        deb_name = ""
+        dmg_url = ""
+        dmg_name = ""
         sha_url = ""
         for a in assets:
             name = str(a.get("name", ""))
             dl = str(a.get("browser_download_url", ""))
-            if name.lower().endswith(".exe") and "setup" in name.lower():
+            low = name.lower()
+            if low.endswith(".exe") and "setup" in low:
                 setup_url = dl
                 setup_name = name
+            elif low.endswith(".deb"):
+                deb_url = dl
+                deb_name = name
+            elif low.endswith(".dmg"):
+                dmg_url = dl
+                dmg_name = name
             elif name.upper() == "SHA256SUMS.TXT":
                 sha_url = dl
         return {
@@ -73,14 +85,121 @@ def check_for_update(manifest_url: str = REPO_API_LATEST) -> dict[str, Any]:
             "url": data.get("html_url", ""),
             "setup_url": setup_url,
             "setup_name": setup_name,
+            "deb_url": deb_url,
+            "deb_name": deb_name,
+            "dmg_url": dmg_url,
+            "dmg_name": dmg_name,
             "sha_url": sha_url,
         }
     except Exception as exc:
         return {"ok": False, "current": get_version(), "update_available": False, "error": str(exc)}
 
 
-def download_and_install_update(manifest_url: str = REPO_API_LATEST) -> dict[str, Any]:
-    """Download the latest release, verify SHA-256, and apply/pull it."""
+def app_install_dir() -> Path:
+    """Return the folder that holds the running JARVIS executable."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+# Waits for JARVIS to exit, then runs the Inno Setup installer silently and
+# starts JARVIS again. A running Jarvis.exe blocks its own replacement, so the
+# installer must not start while the app is open.
+_WIN_UPDATE_HELPER = """@echo off
+setlocal
+set "SETUP=%~1"
+set "TARGET=%~2"
+set "IMAGE=%~3"
+set /a TRIES=0
+:wait
+tasklist /FI "IMAGENAME eq %IMAGE%" 2>nul | find /I "%IMAGE%" >nul
+if errorlevel 1 goto install
+set /a TRIES+=1
+if %TRIES% GEQ 300 goto install
+timeout /t 2 /nobreak >nul
+goto wait
+:install
+start "" /wait "%SETUP%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+if exist "%TARGET%" start "" "%TARGET%"
+del /f /q "%~f0" >nul 2>&1
+"""
+
+
+def _apply_windows_setup(setup: Path, version: str) -> dict[str, Any]:
+    updates_dir = get_data_dir() / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    target = app_install_dir() / "Jarvis.exe"
+    script = updates_dir / "apply_update.cmd"
+    script.write_text(_WIN_UPDATE_HELPER, encoding="ascii", errors="ignore")
+    # One quoted command string: cmd strips the outer quotes, and the data folder
+    # can hold spaces ("C:\Users\Mohit Raj\AppData\...").
+    command = f'""{script}" "{setup}" "{target}" "{target.name}""'
+    popen_hidden(["cmd", "/c", command], cwd=str(updates_dir))
+    return {
+        "ok": True,
+        "installed": True,
+        "restart_required": True,
+        "path": str(setup),
+        "version": version,
+        "message": (
+            f"JARVIS v{version} is downloaded. Close JARVIS to install it; "
+            "JARVIS starts again by itself."
+        ),
+    }
+
+
+def _apply_deb(deb: Path, version: str) -> dict[str, Any]:
+    """Install the .deb with polkit, so Debian and Ubuntu users get one prompt."""
+    if shutil.which("pkexec"):
+        try:
+            popen_hidden(["pkexec", "dpkg", "-i", str(deb)])
+            return {
+                "ok": True,
+                "installed": True,
+                "restart_required": True,
+                "path": str(deb),
+                "version": version,
+                "message": (
+                    f"JARVIS v{version} is downloaded. Enter your password in the "
+                    "system dialog to install it, then start JARVIS again."
+                ),
+            }
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "installed": False,
+        "path": str(deb),
+        "version": version,
+        "message": f"JARVIS v{version} is downloaded. Install it with: sudo dpkg -i {deb}",
+    }
+
+
+def apply_downloaded_update(package: str | Path, version: str = "") -> dict[str, Any]:
+    """Install a downloaded update package, or return the command that does it."""
+    package = Path(package)
+    if not package.exists():
+        return {"ok": False, "installed": False, "error": f"Update package is missing: {package}"}
+    if sys.platform == "win32" and package.suffix.lower() == ".exe":
+        return _apply_windows_setup(package, version)
+    if package.suffix.lower() == ".deb":
+        return _apply_deb(package, version)
+    return {
+        "ok": True,
+        "installed": False,
+        "path": str(package),
+        "version": version,
+        "message": f"Downloaded to {package}. Open it to install the update.",
+    }
+
+
+def download_and_install_update(manifest_url: str = REPO_API_LATEST,
+                                install: bool = True) -> dict[str, Any]:
+    """Download the latest release, verify SHA-256, and apply/pull it.
+
+    With ``install=False`` the verified package is only downloaded, so a caller
+    can ask the user before it touches the installed files.
+    """
     # If running from a git checkout on Linux/macOS, fast-forward pull directly
     repo_root = Path(__file__).resolve().parent.parent
     if sys.platform != "win32" and (repo_root / ".git").exists():
@@ -98,17 +217,28 @@ def download_and_install_update(manifest_url: str = REPO_API_LATEST) -> dict[str
         return info
     if not info.get("update_available"):
         return {"ok": True, "installed": False, "message": f"Already up to date (v{info['current']})."}
-    setup_url = info.get("setup_url") or ""
-    if not setup_url:
-        return {"ok": False, "error": f"Release v{info['latest']} has no Windows .exe installer asset yet."}
+    if sys.platform == "win32":
+        download_url = info.get("setup_url") or ""
+        download_name = info.get("setup_name") or ""
+    elif sys.platform.startswith("linux"):
+        download_url = info.get("deb_url") or ""
+        download_name = info.get("deb_name") or ""
+    else:
+        download_url = info.get("dmg_url") or ""
+        download_name = info.get("dmg_name") or ""
+    if not download_url:
+        return {
+            "ok": False,
+            "error": f"Release v{info['latest']} has no installer for this system ({sys.platform}).",
+        }
 
     try:
         import requests
         upd_dir = get_data_dir() / "updates"
         upd_dir.mkdir(parents=True, exist_ok=True)
-        dest = upd_dir / (info.get("setup_name") or f"Jarvis-Setup-{info['latest']}.exe")
+        dest = upd_dir / (download_name or f"JARVIS-{info['latest']}-Setup{Path(download_url).suffix}")
 
-        with requests.get(setup_url, stream=True, timeout=60) as r:
+        with requests.get(download_url, stream=True, timeout=120) as r:
             r.raise_for_status()
             with dest.open("wb") as f:
                 for chunk in r.iter_content(chunk_size=65536):
@@ -125,10 +255,16 @@ def download_and_install_update(manifest_url: str = REPO_API_LATEST) -> dict[str
                         return {"ok": False, "error": "SHA-256 verification failed; update aborted."}
                     break
 
-        if sys.platform == "win32":
-            popen_hidden([str(dest), "/SILENT", "/NORESTART"])
-            return {"ok": True, "installed": True, "path": str(dest), "version": info["latest"]}
-        return {"ok": True, "installed": False, "path": str(dest), "version": info["latest"], "message": f"Downloaded to {dest}"}
+        if not install:
+            return {
+                "ok": True,
+                "installed": False,
+                "restart_required": False,
+                "path": str(dest),
+                "version": info["latest"],
+                "message": f"JARVIS v{info['latest']} is downloaded to {dest}.",
+            }
+        return apply_downloaded_update(dest, info["latest"])
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -410,18 +546,47 @@ def check_github_latest(
     return {"current": cur_ver, "latest": latest_tag, "status": mgr.status}
 
 
-def start_background_auto_check(repo: str = "mohitraj8503/JARVIS-Mark-LVII") -> threading.Thread | None:
-    """Start a non-blocking background update check on application startup."""
+def start_background_auto_check(
+    repo: str = "mohitraj8503/JARVIS-Mark-LVII",
+    on_event=None,
+) -> threading.Thread | None:
+    """Start a non-blocking update check on startup.
+
+    When ``auto_download`` is on, the verified package is fetched. When
+    ``auto_install`` is also on, it is applied: JARVIS installs the new build
+    as soon as the app closes and then starts the new version. Pass
+    ``on_event`` to show the messages in the UI.
+    """
     mgr = UpdateManager()
     if not mgr.state.get("auto_check", True):
         return None
 
+    def _emit(message: str) -> None:
+        print(f"[Updater] {message}")
+        if on_event is not None:
+            try:
+                on_event(message)
+            except Exception:
+                pass
+
     def _worker() -> None:
         try:
             res = check_github_latest(repo=repo)
-            print(f"[Updater] Startup check: {res['status']} (current={res['current']}, latest={res['latest']})")
+            _emit(f"Startup check: {res['status']} (current={res['current']}, latest={res['latest']})")
+            if res["status"] != "update_available":
+                return
+            if not mgr.state.get("auto_download", True):
+                _emit(f"Update v{res['latest']} is available. Open Settings, Software Updates to install it.")
+                return
+            _emit(f"Update v{res['latest']} found. Downloading it in the background.")
+            out = download_and_install_update(install=bool(mgr.state.get("auto_install", True)))
+            _emit(out.get("message") or out.get("error") or "Update finished.")
+            if out.get("installed"):
+                mgr.state["last_success"] = datetime.now(timezone.utc).isoformat()
+                mgr.state["restart_required"] = bool(out.get("restart_required"))
+                mgr._save_state()
         except Exception as exc:
-            print(f"[Updater] Startup check skipped: {exc}")
+            _emit(f"Startup check skipped: {exc}")
 
     t = threading.Thread(target=_worker, name="jarvis-auto-updater", daemon=True)
     t.start()

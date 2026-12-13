@@ -2,6 +2,28 @@
 
 All notable changes to **Mark-LVII-Jarvis** are documented in this file.
 
+## [0.6.7] — 2026-12-13
+
+### Fixed
+- Auto-update now finishes on Windows: a small helper waits for JARVIS to close,
+  runs the installer silently, and starts the new version again. Before this
+  change the installer started while `Jarvis.exe` was open and could not
+  replace its own files.
+- Auto-update on Debian and Ubuntu: the release also offers the `.deb`. JARVIS
+  downloads it, checks SHA-256, and installs it with `pkexec dpkg -i`.
+
+### Added
+- Startup auto-update obeys the Settings switches: `auto_check`, `auto_download`
+  and `auto_install`. The last result is saved in `updater_state.json`.
+- Settings, Software Updates: a Download & install button, so the update does
+  not need a typed command.
+
+### Changed
+- The release pipeline is one workflow again. The duplicate `Windows Release`
+  workflow failed on every tag because it required code-signing secrets, so it
+  is removed. `JARVIS Cross-Platform Release` builds Windows, Debian and macOS
+  assets and publishes them with `SHA256SUMS.txt`.
+
 ## [Unreleased]
 
 ### Added
