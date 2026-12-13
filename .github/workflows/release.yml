@@ -35,7 +35,9 @@ jobs:
           pip install pyinstaller pip-licenses
       - name: Generate THIRD_PARTY_LICENSES.txt
         run: |
-          pip-licenses --format=plain-vertical --with-license-file --no-license-path --output-file=THIRD_PARTY_LICENSES.txt
+          # No --with-license-file: pip-licenses 5.x raises KeyError 'license_text'
+          # with that flag, and the license name is enough for the notice file.
+          pip-licenses --format=plain-vertical --output-file=THIRD_PARTY_LICENSES.txt
       - name: Build PyInstaller bundle
         run: pyinstaller jarvis.spec --noconfirm
       - name: Install Inno Setup & build installer
