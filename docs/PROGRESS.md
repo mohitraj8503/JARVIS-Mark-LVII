@@ -11,3 +11,4 @@
 - **Phase 8 (Re-Entrant Research)**: Created `core/research_queue.py` (isolated `ResearchJob`s, query reformulation, explicit step-level failure detail) and `tests/test_research_queue.py`.
 - **Phase 9 (Tests, Docs & QA)**: Created `docs/QA.md` and `docs/DECISIONS.md`. Ran full unit test suite across all phases.
 - **Phase 5 (Replacement — Skydive Computer Control)**: Added `THIRD_PARTY_LICENSES.md`, `core/computer_use/` (`brain.py`, `capture.py`, `mcp_server.py`, `logger.py`, `__init__.py`), `skills/computer_control/`, and `tests/test_computer_control_skydive.py`.
+- **Phases 10–14 (UI Overhaul, Self-Knowledge, Store MSIX & Verification)**: Added `ui_kit/design_system.py`, `gui/overhaul_pages.py`, `core/self_knowledge.py`, `installer/AppxManifest.xml`, `docs/STORE.md`, `docs/PRIVACY.md`, `tests/test_ui_and_self_knowledge.py` (3/3 passed), and 20 headless dark/light screenshots in `docs/ui-evidence/`.

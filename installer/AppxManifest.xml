@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+  <Identity
+    Name="REPLACE.WITH.PARTNER.CENTER.IDENTITY"
+    Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER"
+    Version="0.6.5.0" />
+  <Properties>
+    <DisplayName>JARVIS Mark LVII</DisplayName>
+    <PublisherDisplayName>Mohit Raj</PublisherDisplayName>
+    <Logo>assets\icons\jarvis-512.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <DeviceCapability Name="microphone" />
+  </Capabilities>
+  <Applications>
+    <Application Id="JarvisApp" Executable="Jarvis.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="JARVIS Mark LVII"
+        Description="AI Desktop Assistant"
+        BackgroundColor="transparent"
+        Square150x150Logo="assets\icons\jarvis-128.png"
+        Square44x44Logo="assets\icons\jarvis-48.png" />
+    </Application>
+  </Applications>
+</Package>
