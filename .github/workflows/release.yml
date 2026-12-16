@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-windows:
@@ -40,43 +42,52 @@ jobs:
           pip-licenses --format=plain-vertical --output-file=THIRD_PARTY_LICENSES.txt
       - name: Build PyInstaller bundle
         run: pyinstaller jarvis.spec --noconfirm
-      - name: Install Inno Setup & build installer
+      - name: Install Inno Setup & WiX v4 and build installers
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
+          dotnet tool install --global wix --version 4.*
+          $ver = "${{ steps.ver.outputs.version }}"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\jarvis.iss
-          Copy-Item "dist\JARVIS-Setup.exe" "dist\JARVIS-${{ steps.ver.outputs.version }}-Setup.exe"
-      - name: Optional Authenticode signing
+          & $iscc "/DMyAppVersion=$ver" installer\jarvis.iss
+          Copy-Item "dist\JARVIS-Setup.exe" "dist\JARVIS-$ver-Setup.exe"
+          wix build installer\jarvis.wxs -d AppVersion=$ver -o "dist\JARVIS-$ver.msi"
+          Compress-Archive -Path "dist\Jarvis\*" -DestinationPath "dist\JARVIS-$ver-portable.zip" -Force
+      - name: Pluggable signing (SIGNING_MODE)
         shell: pwsh
         env:
-          WINDOWS_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
-          WINDOWS_SIGN_PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
-          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+          SIGNING_MODE: ${{ vars.SIGNING_MODE }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
-          $setup = "dist\JARVIS-${{ steps.ver.outputs.version }}-Setup.exe"
+          $mode = if ($env:SIGNING_MODE) { $env:SIGNING_MODE.ToLower() } else { "none" }
+          $ver = "${{ steps.ver.outputs.version }}"
+          $targets = @("dist\Jarvis\Jarvis.exe", "dist\JARVIS-$ver-Setup.exe", "dist\JARVIS-$ver.msi")
           $ts = if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
-          if ($env:WINDOWS_SIGN_THUMBPRINT -or ($env:WINDOWS_SIGN_PFX_B64 -and $env:WINDOWS_SIGN_PFX_PASSWORD)) {
+          if ($mode -eq "pfx" -and $env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-            if ($env:WINDOWS_SIGN_THUMBPRINT) {
-              & $signtool sign /fd SHA256 /tr $ts /td SHA256 /sha1 $env:WINDOWS_SIGN_THUMBPRINT $setup
-            } else {
-              $pfxPath = "$env:RUNNER_TEMP\codesign.pfx"
-              [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_B64))
-              try {
-                & $signtool sign /fd SHA256 /tr $ts /td SHA256 /f $pfxPath /p $env:WINDOWS_SIGN_PFX_PASSWORD $setup
-              } finally {
-                Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            $pfxPath = "$env:RUNNER_TEMP\codesign.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            try {
+              foreach ($t in $targets) {
+                & $signtool sign /fd SHA256 /tr $ts /td SHA256 /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD $t
+                if ($LASTEXITCODE -ne 0) { throw "Signing failed for $t" }
               }
+            } finally {
+              Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
             }
           } else {
-            Write-Host "No code-signing certificate configured; skipping Authenticode signing."
+            Write-Warning "SIGNING_MODE=$mode: building unsigned Windows artifacts (SmartScreen warning expected)."
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "⚠️ **Unsigned Windows Build** (SIGNING_MODE=$mode)"
           }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/JARVIS-*-Setup.exe
+          path: |
+            dist/JARVIS-*-Setup.exe
+            dist/JARVIS-*.msi
+            dist/JARVIS-*-portable.zip
 
   build-linux:
     name: Package Linux (.deb)
@@ -191,9 +202,13 @@ jobs:
       - name: Collect installers & generate SHA256SUMS.txt
         run: |
           mkdir -p release-files
-          find artifacts -type f \( -name "*.exe" -o -name "*.deb" -o -name "*.dmg" \) -exec cp {} release-files/ \;
+          find artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.zip" -o -name "*.deb" -o -name "*.dmg" \) -exec cp {} release-files/ \;
           (cd release-files && sha256sum * > SHA256SUMS.txt)
           ls -lh release-files/
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-files/*
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
