@@ -7,3 +7,4 @@
 - **Phase 4 (Skills System)**: Created `core/skills/` (`loader.py`, `__init__.py`) with `skill.yaml` discovery, permission enforcement, enable/disable persistence, and `tests/test_skills.py`.
 - **Phase 5 (Computer-Use Agent)**: Created `docs/COMPUTER_USE.md` and `core/computer_use.py` (`ComputerUseBackend`, `DesktopAgentLoop` with stop event & action budget).
 - **Phase 6 (Sarvam AI & Multi-Provider)**: Created `providers/llm_sarvam.py` (`sarvam-105b`), `core/provider_router.py` (Indic/Hinglish routing + failover), and `tests/test_sarvam_and_router.py`.
+- **Phase 7 (Server-Side AI & Sub-Agent Reliability)**: Created `core/supervisor.py` (`CircuitBreaker`, `retry_with_backoff`, `SubagentSupervisor`), `docs/API.md`, and `tests/test_supervisor.py`.
