@@ -19,7 +19,7 @@ class ProviderRouter:
     """Routes chat requests across prioritized providers with automatic failover."""
 
     def __init__(self, priority: list[str] | None = None) -> None:
-        self.priority = priority or ["gemini", "sarvam", "openai"]
+        self.priority = priority or ["sarvam", "groq", "gemini", "ollama", "openai"]
 
     def ordered_providers(self, prompt: str, manual_override: str | None = None) -> list[str]:
         if manual_override and manual_override in self.priority:

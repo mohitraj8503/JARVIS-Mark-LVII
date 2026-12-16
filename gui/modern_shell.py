@@ -1204,7 +1204,7 @@ class SettingsWorkspace(QWidget):
         )
 
         mode_cb = QComboBox()
-        mode_cb.addItems(["gemini", "custom"])
+        mode_cb.addItems(["sarvam", "gemini", "groq", "ollama", "openai", "custom"])
         mode_cb.setCurrentText(config_manager.get_provider_mode() or "gemini")
         mode_cb.setFixedSize(260, 36)
         mode_cb.setStyleSheet(_input_style())
