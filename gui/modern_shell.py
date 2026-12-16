@@ -1295,6 +1295,31 @@ class SettingsWorkspace(QWidget):
         al = QHBoxLayout(actions)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(10)
+        sarvam_cfg = config_manager.get_provider_config("openai")
+        sarvam_in = QLineEdit()
+        sarvam_in.setEchoMode(QLineEdit.EchoMode.Password)
+        sarvam_in.setPlaceholderText("Saved (encrypted) — paste new Sarvam key..." if sarvam_cfg.get("api_key") else "Paste Sarvam AI key (dashboard.sarvam.ai)...")
+        sarvam_in.setFixedWidth(260)
+        sarvam_save = QPushButton("Change API Key" if sarvam_cfg.get("api_key") else "Save Sarvam Key")
+        sarvam_save.setStyleSheet(_btn_secondary())
+
+        def _save_sarvam():
+            k = sarvam_in.text().strip()
+            if k:
+                config_manager.save_provider_config("openai", {"base_url": "https://api.sarvam.ai/v1", "api_key": k, "model": "sarvam-105b"})
+                sarvam_in.clear()
+                sarvam_in.setPlaceholderText("Saved (encrypted)")
+                status.setText("Sarvam AI (sarvam-105b) key saved.")
+
+        sarvam_save.clicked.connect(_save_sarvam)
+        s_row = QWidget()
+        sl = QHBoxLayout(s_row)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(6)
+        sl.addWidget(sarvam_in)
+        sl.addWidget(sarvam_save)
+        self._row(lay, "Sarvam AI key (sarvam-105b)", "Get key at dashboard.sarvam.ai for Hindi/Indian languages.", s_row)
+
         save_btn = QPushButton("Verify && Save Key")
         save_btn.setStyleSheet(_btn_primary())
 
@@ -1462,6 +1487,7 @@ class SettingsWorkspace(QWidget):
         ids_order = integrations.PLUGIN_FRAMEWORK.ids()
         self._live_status_frame = self._build_live_status_panel(ids_order)
         live_btn.toggled.connect(self._live_status_frame.setVisible)
+        self._live_status_frame.setVisible(False)
         lay.addWidget(self._live_status_frame)
 
         self._cfg_drawer = QFrame()
