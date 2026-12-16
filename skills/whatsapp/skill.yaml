@@ -1,0 +1,12 @@
+name: whatsapp
+description: Open WhatsApp Desktop/Web, find chats, send messages, and verify delivery.
+version: 1.0.0
+author: Mohit Raj
+platforms: [windows, linux, macos]
+required_permissions: [screen_control, input_control, network]
+required_api_keys: []
+entry_point: handler.py:run
+triggers:
+  - "open whatsapp"
+  - "send whatsapp message"
+  - "message on whatsapp"
