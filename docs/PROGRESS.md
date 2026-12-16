@@ -4,3 +4,4 @@
 - **Phase 1 (Windows Signing, MSI & Release)**: Added `installer/jarvis.wxs` (WiX v4 per-user MSI), pluggable `SIGNING_MODE` + portable `.zip` + `actions/attest-build-provenance@v2` in `.github/workflows/release.yml`, plus `docs/SIGNING.md` and `docs/INSTALL_WINDOWS.md`.
 - **Phase 2 (Platform Abstraction)**: Created `core/platform/` (`base.py`, `windows.py`, `linux.py`, `__init__.py`), `docs/PARITY.md`, and `tests/test_platform_parity.py`.
 - **Phase 3 (WhatsApp on Windows)**: Created `skills/whatsapp/` (UWP `Get-StartApps` + `shell:AppsFolder` launch, `whatsapp:` URI, `wa.me` deep link) and `scripts/diagnose_whatsapp.py`.
+- **Phase 4 (Skills System)**: Created `core/skills/` (`loader.py`, `__init__.py`) with `skill.yaml` discovery, permission enforcement, enable/disable persistence, and `tests/test_skills.py`.
