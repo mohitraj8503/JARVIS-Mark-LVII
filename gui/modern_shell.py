@@ -1263,15 +1263,39 @@ class SettingsWorkspace(QWidget):
         url_in.setFixedWidth(356)
         self._row(lay, "Local / Ollama URL", "OpenAI-compatible endpoint for offline local models.", url_in)
 
+        model_row = QWidget()
+        ml = QHBoxLayout(model_row)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(6)
         model_in = QLineEdit(ollama_cfg.get("model") or "qwen3:8b")
-        model_in.setFixedWidth(260)
-        self._row(lay, "Local model name", "Model tag served by Ollama or your local server.", model_in)
+        model_in.setFixedWidth(160)
+        model_preset = QComboBox()
+        model_preset.addItems(["qwen3:8b", "llama3.2", "mistral", "gemma3:4b", "ui-tars:7b"])
+        model_preset.currentTextChanged.connect(model_in.setText)
+        dl_btn = QPushButton("Download")
+        dl_btn.setStyleSheet(_btn_secondary())
+
+        def _pull_model():
+            m = model_in.text().strip()
+            if not m:
+                return
+            status.setText(f"Downloading {m} via Ollama...")
+            threading.Thread(
+                target=lambda: subprocess.run(["ollama", "pull", m], check=False),
+                daemon=True,
+            ).start()
+
+        dl_btn.clicked.connect(_pull_model)
+        ml.addWidget(model_in)
+        ml.addWidget(model_preset)
+        ml.addWidget(dl_btn)
+        self._row(lay, "Local model name", "Select or download an Ollama model.", model_row)
 
         actions = QWidget()
         al = QHBoxLayout(actions)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(10)
-        save_btn = QPushButton("Verify & Save Key" if True else "Save Engine Settings")
+        save_btn = QPushButton("Verify && Save Key")
         save_btn.setStyleSheet(_btn_primary())
 
         def _save_engine():
@@ -1380,7 +1404,8 @@ class SettingsWorkspace(QWidget):
 
         live_btn = QPushButton("Live Status List")
         live_btn.setCheckable(True)
-        live_btn.setChecked(True)
+        live_btn.setChecked(False)
+        live_btn.setVisible(False)
         live_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         live_btn.setStyleSheet(_btn_secondary())
         hdr_row.addWidget(live_btn)
