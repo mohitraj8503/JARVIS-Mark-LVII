@@ -7,7 +7,7 @@
   <Identity
     Name="REPLACE.WITH.PARTNER.CENTER.IDENTITY"
     Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER"
-    Version="0.6.5.0" />
+    Version="0.7.0.0" />
   <Properties>
     <DisplayName>JARVIS Mark LVII</DisplayName>
     <PublisherDisplayName>Mohit Raj</PublisherDisplayName>
