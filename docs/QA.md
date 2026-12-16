@@ -1,11 +1,10 @@
-# Manual QA Checklist (Windows)
+# JARVIS Mark LVII — Manual QA Checklist
 
-- [ ] **App Launch**: "Open Google Chrome" and "Open WhatsApp" open and bring windows to the foreground.
-- [ ] **WhatsApp**: Send a message to a contact and verify delivery tick + `"Sent to <name>"` confirmation.
-- [ ] **Browser**: Search in Chrome, open/switch/close tabs, scroll.
-- [ ] **YouTube**: Pause, forward 10s, seek to `6:10`, mute, fullscreen.
-- [ ] **Screen-Aware**: Pause an Arduino video and generate a circuit diagram + `.ino` file.
-- [ ] **Research**: Ask "I want to build X. Research it." -> Markdown report saved + tabs opened.
-- [ ] **Face Memory**: Enroll face -> restart app -> "Who is this?" recognizes user.
-- [ ] **Auto-Update**: `core/updater.py` detects newer GitHub Release tag and verifies SHA-256.
-- [ ] **No Console Flash**: Launch `Jarvis.exe` with zero CMD/PowerShell window flashing.
+- [ ] Install on Windows (`JARVIS-<version>.msi` / `Setup.exe`) with `asInvoker` (no UAC prompt).
+- [ ] Open Chrome via voice/command.
+- [ ] WhatsApp: open UWP app, find chat, send message, verify outgoing bubble.
+- [ ] Skill install from GitHub URL (with permission review & commit pin).
+- [ ] Computer-use task with `Ctrl+Alt+Esc` emergency stop hotkey.
+- [ ] Sarvam AI (`sarvam-105b`) key test & Hindi/Hinglish routing.
+- [ ] Two consecutive research jobs without `"No Research Found"`.
+- [ ] Windows and Linux parity verified.

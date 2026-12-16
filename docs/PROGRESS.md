@@ -9,3 +9,4 @@
 - **Phase 6 (Sarvam AI & Multi-Provider)**: Created `providers/llm_sarvam.py` (`sarvam-105b`), `core/provider_router.py` (Indic/Hinglish routing + failover), and `tests/test_sarvam_and_router.py`.
 - **Phase 7 (Server-Side AI & Sub-Agent Reliability)**: Created `core/supervisor.py` (`CircuitBreaker`, `retry_with_backoff`, `SubagentSupervisor`), `docs/API.md`, and `tests/test_supervisor.py`.
 - **Phase 8 (Re-Entrant Research)**: Created `core/research_queue.py` (isolated `ResearchJob`s, query reformulation, explicit step-level failure detail) and `tests/test_research_queue.py`.
+- **Phase 9 (Tests, Docs & QA)**: Created `docs/QA.md` and `docs/DECISIONS.md`. Ran full unit test suite across all phases.
