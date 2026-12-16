@@ -52,7 +52,7 @@ jobs:
           Copy-Item "dist\JARVIS-Setup.exe" "dist\JARVIS-$ver-Setup.exe"
           Compress-Archive -Path "dist\Jarvis\*" -DestinationPath "dist\JARVIS-$ver-portable.zip" -Force
           try {
-            dotnet tool install --global wix --version 4.*
+            dotnet tool install --global wix --version 5.*
             $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
             wix build installer\jarvis.wxs -d AppVersion=$ver -o "dist\JARVIS-$ver.msi"
           } catch {
