@@ -1,0 +1,12 @@
+name: computer_control
+description: Skydive-style voice-and-screen computer control with dry-run, background, and drive modes.
+version: 1.0.0
+author: Mohit Raj
+platforms: [windows, linux]
+required_permissions: [screen_control, input_control]
+required_api_keys: []
+entry_point: handler.py:run
+triggers:
+  - "control my computer"
+  - "click on"
+  - "type on screen"
