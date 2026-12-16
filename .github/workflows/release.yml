@@ -83,7 +83,7 @@ jobs:
               Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
             }
           } else {
-            Write-Warning "SIGNING_MODE=$mode: building unsigned Windows artifacts (SmartScreen warning expected)."
+            Write-Warning "SIGNING_MODE=${mode}: building unsigned Windows artifacts (SmartScreen warning expected)."
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "⚠️ **Unsigned Windows Build** (SIGNING_MODE=$mode)"
           }
       - uses: actions/upload-artifact@v4
