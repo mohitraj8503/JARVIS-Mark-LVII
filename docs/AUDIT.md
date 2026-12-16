@@ -1,58 +1,57 @@
-# JARVIS-Mark-LVII — Agent Reliability & Windows Readiness Audit
+# JARVIS Mark LVII — Master Engineering Audit
 
-> **Status**: Audit completed on `0.6.1`.  
-> **Note**: Terminal execution in this session was bound to a moved directory, so code edits and `docs/AUDIT.md` were authored directly against `/home/mohitraj8503/Documents/GitHub/JARVIS-Mark-LVII`. Git branching, pytest runs, and Windows CI builds must be run from a terminal opened in `/home/mohitraj8503/Documents/GitHub/JARVIS-Mark-LVII`.
+**Branch:** `fix/windows-agent-v2`  
+**Base Version:** `0.6.5`  
+**License Note:** `LICENSE` is currently **CC BY-NC 4.0** (non-commercial). This is **not** an OSI-approved license, which blocks free **SignPath Foundation** OSS code signing until the owner switches to an OSI-approved license (e.g., MIT/Apache-2.0/GPL-3.0).
 
 ---
 
-## Section 1 — App Launching (`actions/open_app.py`, `core/appidentity.py`)
-- **Current Behavior**: `open_app.py` resolves executables via `shutil.which` / OS handlers and falls back to `_desktop_search` (Win key + type + Enter), then polls the process table for up to 12s.
-- **Root Cause**:
-  1. UWP / Microsoft Store apps (e.g. WhatsApp Desktop) and Registry `App Paths` / Start Menu `.lnk` shortcuts are not queried directly before falling back to GUI search.
-  2. Verification checks the process table rather than polling top-level windows (`win32gui` / `pywinauto`) and bringing an already-running window to the foreground.
-- **Planned Fix**: Add structured resolver chain: (a) user-extendable aliases, (b) Registry `App Paths` + Start Menu `.lnk` fuzzy match, (c) PowerShell `Get-StartApps` + `explorer.exe shell:AppsFolder\<AppID>`, (d) `os.startfile` / `where.exe` / `shutil.which`, (e) Win-key search fallback; verify via top-level window polling (8s) + foreground restore, returning `{ok, method_used, window_title}`.
+## Problem-by-Problem Root Cause Analysis
 
-## Section 2 — WhatsApp Messaging (`plugins/whatsapp.py`)
-- **Current Behavior**: Supports Meta Cloud API (`send`) and `https://wa.me/<phone>?text=` (`open_chat`), which explicitly says *"Please review and press Send in WhatsApp — the message has not been sent automatically."*
-- **Root Cause**: No UI-automation flow to open WhatsApp Desktop, search/select contact, send, and verify delivery via UIA or screenshot vision check.
-- **Planned Fix**: Add `send_and_verify` flow: open WhatsApp -> `Ctrl+F` -> select contact (or ask if ambiguous/missing) -> send -> verify last outgoing bubble + sent tick via UIA/vision, retrying once before reporting `"Sent to <name>: '<text>'"`.
+### A. Windows SmartScreen / Certificate / "Unknown Publisher" Warning
+- **Symptom:** Windows Defender SmartScreen shows "Windows protected your PC — Unknown Publisher" when running `JARVIS-Setup.exe` or `Jarvis.exe`.
+- **Root Cause:** `.github/workflows/release.yml` currently skips Authenticode signing when `WINDOWS_SIGN_*` secrets are absent, and `jarvis.spec` / `installer/jarvis.iss` only produce an unsigned Inno Setup `.exe` (no WiX MSI, no MSIX Store package, no `actions/attest-build-provenance`).
+- **Planned Fix:** Implement pluggable `SIGNING_MODE` (`signpath` / `pfx` / `msix` / `none`) in `.github/workflows/release.yml`, add WiX v4 MSI + portable `.zip` + `SHA256SUMS.txt` + build provenance, and document SmartScreen/Store submission in `docs/SIGNING.md` and `docs/INSTALL_WINDOWS.md`.
+- **Risk:** Even with a valid OV certificate, SmartScreen reputation takes time to build; Azure Artifact Signing is unavailable to individual developers in India.
 
-## Section 3 — Browser Control (`actions/browser_control.py`)
-- **Current Behavior**: Uses Playwright (`async_playwright`) lazily. If Playwright or Chromium is missing, `importlib.util.find_spec("playwright")` raises `ImportError` at discovery time and drops the tool.
-- **Root Cause**: No fallback to driving the user's installed Chrome via keyboard shortcuts (`Ctrl+L`, `Ctrl+T`, `Ctrl+W`) when Playwright is unavailable or fails, and no persistent-profile Chrome attachment by default.
-- **Planned Fix**: Prefer Playwright with persistent user profile; fall back to `chrome.exe` + `pyautogui` shortcuts, verifying page title/URL/screenshot after each action.
+### B. WhatsApp Automation Broken on Windows
+- **Symptom:** JARVIS cannot reliably see, open, or send messages in WhatsApp Desktop on Windows.
+- **Root Cause:** WhatsApp on Windows is a Microsoft Store UWP/WebView2 app (`shell:AppsFolder\...`), not a traditional `.exe`; `core/appidentity.py` / `plugins/whatsapp.py` lack `Get-StartApps` AppUserModelID launch, per-monitor DPI awareness, UIPI elevation checks, and post-send UIA/vision verification.
+- **Planned Fix:** Build `skills/whatsapp/` with `explorer.exe shell:AppsFolder\<AppUserModelID>` + `whatsapp://` URI fallback, DPI awareness, focus verification, post-send verification, and `scripts/diagnose_whatsapp.py`.
+- **Risk:** UWP WebView2 UIA trees vary across WhatsApp Desktop updates; WhatsApp Web fallback is required.
 
-## Section 4 — YouTube Control (`actions/youtube_video.py`, `gui/`)
-- **Current Behavior**: `youtube_video.py` opens URLs (`_open_url`), scrapes search results, and fetches transcripts, but has no playback control (pause, seek `+10s`, seek to `6:10`, speed, mute, fullscreen, captions).
-- **Root Cause**: Missing playback-control action routing to both `QMediaPlayer` (in-app) and browser player shortcuts / Playwright JS (`document.querySelector('video').currentTime = ...`).
-- **Planned Fix**: Add timestamp parser (`"6:10"` / `"6 minutes 10 seconds"` -> `370s`), in-app `QMediaPlayer` controls, and browser `K`/`J`/`L`/JS `video.currentTime` controls with `paused`/`currentTime` verification.
+### C. No Skills System (Hard-Coded Capabilities)
+- **Symptom:** Capabilities are split across `actions/` and `plugins/` with no unified manifest, permission model, or HUD management.
+- **Root Cause:** `core/action_loader.py` and `core/plugin_loader.py` load flat Python files without `skill.yaml`, permission sandboxing, or GitHub URL installation.
+- **Planned Fix:** Implement `core/skills/` (`skill.yaml` loader, registry, permission checks, commit-pinned GitHub installer) and a **Skills** tab in `gui/modern_shell.py`.
+- **Risk:** Existing `actions/` and `plugins/` must remain backward-compatible during migration.
 
-## Section 5 — "Always Attempt" Agent Behavior (`main.py`)
-- **Current Behavior**: System prompt enforces language rules and tool declarations, but tools return plain strings without `{ok, evidence, error}` structure, and the model can give up after one failed attempt.
-- **Root Cause**: No explicit plan -> act -> observe -> verify -> retry loop (max 8 steps) or structured tool evidence contract.
-- **Planned Fix**: Update system prompt with the "never say you cannot do something until you have tried at least two different approaches" rule, and standardize tool results to `{ok, evidence, error}`.
+### D. No Real "Control My Whole Computer" Agent Loop
+- **Symptom:** `actions/computer_control.py` executes one-off clicks/keys without an observe → plan → act → verify loop or global stop hotkey.
+- **Root Cause:** No `ComputerUseBackend` abstraction, no action budget/logging, and no HUD indicator + emergency stop hotkey.
+- **Planned Fix:** Evaluate open-source backends in `docs/COMPUTER_USE.md`, implement `ComputerUseBackend` with observe→plan→act→verify loop, HUD indicator, and `Ctrl+Alt+Esc` stop hotkey.
+- **Risk:** Blind pixel grounding without UIA/vision verification can misclick across DPI-scaled monitors.
 
-## Section 6 — Screen-Aware Tasks (YouTube -> Circuit Diagram)
-- **Current Behavior**: `screen_process` captures screenshots, but there is no dedicated workflow to pause a video, extract components/wiring via vision, and output SVG/PNG/netlist + `.ino` code.
-- **Root Cause**: Missing `circuit_diagram` / screen-to-diagram action.
-- **Planned Fix**: Add action that pauses playback, captures screen (`mss`), extracts components/pins/code via `core.gemini`, renders SVG/PNG (`schemdraw` / `matplotlib` / `graphviz` fallback) to `Documents/JARVIS`, and offers `.ino` export.
+### E. Only Gemini API Key Supported; Sarvam AI Missing
+- **Symptom:** `memory/config_manager.py` and Settings UI center on Gemini; Sarvam AI (`sarvam-105b`) is not a first-class provider with failover or Hindi/Indian-language routing.
+- **Root Cause:** `providers/` lacks a dedicated Sarvam AI client using `https://api.sarvam.ai/v1/chat/completions` (`api-subscription-key`) and Settings UI lacks Sarvam key test + priority failover.
+- **Planned Fix:** Add `providers/llm_sarvam.py`, Settings UI key management + "Test key", encrypted storage, and automatic failover/language routing.
+- **Risk:** Sarvam model names/endpoints must be verified against `docs.sarvam.ai`.
 
-## Section 7 — Autonomous Research Mode (`core/tasks/`, `agents/`)
-- **Current Behavior**: `web_search` returns search snippets.
-- **Root Cause**: No multi-step `research(topic)` agent that reads top pages, extracts INR prices/sources/projects, saves Markdown/DOCX reports, and opens grouped browser tabs.
-- **Planned Fix**: Add `research(topic)` agent using `web_search` + `browser_control`, saving a cited Markdown report to `%APPDATA%\Jarvis\reports` and opening grouped tabs.
+### F. Windows and Linux Features Have Diverged
+- **Symptom:** OS-specific calls (`win32gui`, `os.startfile`, `xdg-open`, `xdotool`) are scattered across `actions/` and `core/`.
+- **Root Cause:** `core/platform_adapter.py` exists for basic URL/app/notify/dirs, but `core/platform/` does not yet unify window listing, focus, screenshot, input, clipboard, autostart, and process control.
+- **Planned Fix:** Create `core/platform/` (`base.py`, `windows.py`, `linux.py`) and `docs/PARITY.md`.
+- **Risk:** Linux Wayland restricts synthetic input/capture without portals; must degrade gracefully.
 
-## Section 8 — Persistent Memory & Faces (`memory/`, `core/paths.py`)
-- **Current Behavior**: `core/paths.py` resolves `%APPDATA%\Jarvis`, but legacy `memory/` paths and face-recognition state may still reference `BASE_DIR` (read-only Program Files or PyInstaller `_MEIPASS`).
-- **Root Cause**: Inconsistent use of `get_data_dir()` / `get_memory_dir()` across `memory/` modules and no atomic write + face-embedding persistence.
-- **Planned Fix**: Route all memory/face storage through `core/paths.py` (`%APPDATA%\Jarvis\memory`), write atomically, and add `enroll` / `who is this?` / `forget <name>` with cosine-distance matching.
+### G. Server-Side AI Integration & Sub-Agent Spawning Unreliable
+- **Symptom:** API calls fail on transient timeouts/rate limits, and sub-agents lack supervision, concurrency limits, or orphan cleanup.
+- **Root Cause:** `core/llm_client.py` / `core/tasks/` lack a unified circuit breaker, exponential backoff with jitter, and supervised sub-agent lifecycle.
+- **Planned Fix:** Add central provider client with retry/backoff/circuit breaker and a supervised sub-agent spawner with structured `{ok, output, evidence, error}` results.
+- **Risk:** Event-loop blocking if sync requests run on the asyncio voice thread.
 
-## Section 9 — Auto-Update (`.github/workflows/windows-release.yml`, `VERSION`)
-- **Current Behavior**: Manual `.exe` installer (`installer/jarvis.iss`) and portable ZIP built on tag push, with no in-app auto-updater.
-- **Root Cause**: No update checker, `latest.json` manifest, or background `updater.exe` helper.
-- **Planned Fix**: Custom lightweight updater checking GitHub Releases `latest.json` against `VERSION`, verifying SHA-256, downloading to `%LOCALAPPDATA%`, applying via `updater.exe` on exit, with rollback and `docs/RELEASING.md`.
-
-## Section 10 — Startup Annoyances (`subprocess`, `jarvis.spec`, `installer/jarvis.iss`)
-- **Current Behavior**: `jarvis.spec` uses `console=False`, but some `subprocess.Popen`/`run` calls (e.g. `actions/youtube_video.py`, `actions/open_app.py`) lack `CREATE_NO_WINDOW` / `SW_HIDE`.
-- **Root Cause**: Missing `creationflags=subprocess.CREATE_NO_WINDOW` on Windows helper subprocesses.
-- **Planned Fix**: Centralize hidden-process helper (`startupinfo` + `CREATE_NO_WINDOW` on `win32`) and audit all `subprocess` calls.
+### H. Research: Consecutive Tasks Fail ("No Research Found")
+- **Symptom:** Running consecutive research tasks fails or returns "No Research Found" even when results exist.
+- **Root Cause:** `core/tasks/research.py` / `plugins/research_agent.py` share mutable state or treat rate-limited/empty parses as zero results without query reformulation.
+- **Planned Fix:** Make research jobs re-entrant with unique job IDs, isolated state, multi-query retry/reformulation, and explicit step-level failure reporting.
+- **Risk:** Search provider rate limits require backoff and fallback providers.
