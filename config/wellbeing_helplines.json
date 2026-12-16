@@ -1,0 +1,9 @@
+{
+  "last_verified": "2026-12-16",
+  "country": "India",
+  "resources": [
+    {"name": "Tele-MANAS", "numbers": ["14416", "1800-891-4416"], "availability": "24x7, free"},
+    {"name": "KIRAN", "numbers": ["1800-599-0019"], "availability": "24x7, free"},
+    {"name": "Emergency", "numbers": ["112"], "availability": "24x7"}
+  ]
+}

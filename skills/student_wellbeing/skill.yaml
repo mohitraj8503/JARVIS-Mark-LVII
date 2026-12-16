@@ -1,0 +1,12 @@
+name: student_wellbeing
+description: Pilot - requires professional review. Supportive study/stress habits for students (not counseling or medical advice).
+version: 1.0.0
+author: Mohit Raj
+platforms: [windows, linux, macos]
+required_permissions: []
+required_api_keys: []
+entry_point: handler.py:run
+triggers:
+  - "exam stress"
+  - "study anxiety"
+  - "sleep schedule"

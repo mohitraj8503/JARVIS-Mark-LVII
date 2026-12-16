@@ -1,0 +1,13 @@
+name: emotional_intelligence
+description: Detects user emotional state in English, Hindi, and Hinglish and adapts response tone calmly.
+version: 1.0.0
+author: Mohit Raj
+platforms: [windows, linux, macos]
+required_permissions: []
+required_api_keys: []
+entry_point: handler.py:run
+triggers:
+  - "frustrated"
+  - "stressed"
+  - "anxious"
+  - "tired"
